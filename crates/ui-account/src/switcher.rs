@@ -18,6 +18,53 @@ use ui_core::{
 use ui_kit::ui::Palette;
 use super::AccountView;
 
+#[derive(IntoElement)]
+pub struct Switcher {
+    menu: Popover,
+    accounts: Entity<AccountView>,
+    right_click: bool,
+}
+
+impl RenderOnce for Switcher {
+    fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+        let accounts = self.accounts;
+        if !self.right_click {
+            return self
+                .menu
+                .on_open_change(move |open, _, cx| {
+                    if *open {
+                        accounts.update(cx, AccountView::refresh_memberships);
+                    }
+                })
+                .into_any_element();
+        }
+        let state = window.use_keyed_state("account-switcher-open", cx, |_, _| false);
+        let changed = state.clone();
+        let held = accounts.clone();
+        let menu = self.menu.open(*state.read(cx)).on_open_change(move |open, _, cx| {
+            if *open {
+                accounts.update(cx, AccountView::refresh_memberships);
+            }
+            changed.update(cx, |value, cx| {
+                *value = *open;
+                cx.notify();
+            });
+        });
+        div()
+            .relative()
+            .w_full()
+            .child(menu)
+            .child(ui_kit::ui::page::long_press_menu(move |_, cx| {
+                held.update(cx, AccountView::refresh_memberships);
+                state.update(cx, |open, cx| {
+                    *open = true;
+                    cx.notify();
+                });
+            }))
+            .into_any_element()
+    }
+}
+
 pub fn switcher(
     accounts: Entity<AccountView>,
     trigger: Button,
@@ -25,14 +72,13 @@ pub fn switcher(
     mouse_button: MouseButton,
     scale: f32,
     palette: Palette,
-) -> Popover {
+) -> Switcher {
     let id = match mouse_button {
         MouseButton::Right => "navigation-accounts",
         _ => "mine-accounts",
     };
-    let refresh = accounts.clone();
-
-    Popover::new(id)
+    let owner = accounts.clone();
+    let menu = Popover::new(id)
         .anchor(anchor)
         .offset(px(6. * scale))
         .mouse_button(mouse_button)
@@ -40,12 +86,12 @@ pub fn switcher(
         .trigger_style(StyleRefinement::default().w_full())
         .trigger(trigger)
         .p_1()
-        .on_open_change(move |open, _, cx| {
-            if *open {
-                refresh.update(cx, AccountView::refresh_memberships);
-            }
-        })
-        .content(move |_, window, cx| account_menu(accounts.read(cx), scale, palette, window, cx))
+        .content(move |_, window, cx| account_menu(accounts.read(cx), scale, palette, window, cx));
+    Switcher {
+        menu,
+        accounts: owner,
+        right_click: mouse_button == MouseButton::Right,
+    }
 }
 
 fn account_menu(

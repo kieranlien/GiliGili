@@ -45,7 +45,7 @@ impl RenderOnce for NoticeTools {
             .flex()
             .flex_none()
             .items_center()
-            .opacity(if focus.contains_focused(window, cx) {
+            .opacity(if window.last_input_was_touch() || focus.contains_focused(window, cx) {
                 1.
             } else {
                 0.

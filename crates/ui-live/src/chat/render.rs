@@ -411,6 +411,15 @@ impl LiveView {
                     }))
                     .child(message_content(message)),
             )
+            .child(ui::page::long_press_menu({
+                let view = cx.weak_entity();
+                let message = captured.clone();
+                move |window, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.select_chat_message(id, message.clone(), window, cx)
+                    });
+                }
+            }))
             .child(ui::page::RowActions::default().child(
                 ui::page::icon_button(("live-chat-menu", id), IconName::Ellipsis, "弹幕操作").on_click(
                     cx.listener(move |view, _, window, cx| {

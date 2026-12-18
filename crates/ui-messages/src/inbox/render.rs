@@ -71,6 +71,7 @@ impl MessagesView {
         let has_detail = assistant.is_some() || chat.is_some();
         let narrow = self.layout.narrow();
         let list_width = self.layout.inbox_width();
+        let touch = window.last_input_was_touch();
         let compact_rows = list_width < 300.;
         let width = px(list_width * self.layout.scale);
         div()
@@ -98,7 +99,13 @@ impl MessagesView {
                                 ))
                         } else {
                             let index = *view.inbox.matches.as_ref()?.get(row)?;
-                            view.inbox_row(index, view.inbox.entries.items.get(index)?, compact_rows, cx)
+                            view.inbox_row(
+                                index,
+                                view.inbox.entries.items.get(index)?,
+                                compact_rows,
+                                touch,
+                                cx,
+                            )
                         };
                         Some(
                             div()
@@ -190,7 +197,14 @@ impl MessagesView {
         })
     }
 
-    fn inbox_row(&self, index: usize, entry: &InboxEntry, compact: bool, cx: &Context<Self>) -> Div {
+    fn inbox_row(
+        &self,
+        index: usize,
+        entry: &InboxEntry,
+        compact: bool,
+        touch: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let (name, avatar, preview, count, selected) = match entry {
             InboxEntry::Conversation(conversation) => (
                 &conversation.name,
@@ -247,7 +261,7 @@ impl MessagesView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .children(time.map(|time| {
+                    .children(time.filter(|_| !touch || menu.is_none()).map(|time| {
                         div()
                             .when(menu.is_some(), |time| {
                                 time.group_hover(SESSION_ROW, |time| time.opacity(0.))
@@ -259,7 +273,7 @@ impl MessagesView {
                             .absolute()
                             .right_0()
                             .top_0()
-                            .opacity(0.)
+                            .opacity(if touch { 1. } else { 0. })
                             .group_hover(SESSION_ROW, |actions| actions.opacity(1.))
                             .child(
                                 ui::page::icon_button(
