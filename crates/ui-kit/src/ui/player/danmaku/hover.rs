@@ -366,6 +366,7 @@ mod tests {
             overlay: Entity<Overlay>,
             cues: Arc<Vec<Cue>>,
             jumps: Rc<Cell<usize>>,
+            interactive: bool,
         }
         impl Render for Player {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -387,7 +388,7 @@ mod tests {
                             picture: size(px(500.), px(200.)),
                             seek_revision: 0,
                             mask: None,
-                            interaction: Some(VideoInteraction {
+                            interaction: self.interactive.then(|| VideoInteraction {
                                 actions: Rc::new(|_, _| {
                                     Some(div().w(px(200.)).h(px(30.)).into_any_element())
                                 }),
@@ -405,6 +406,7 @@ mod tests {
             let jumps = Rc::new(Cell::new(0));
             let (player, cx) = app.add_window_view(|_, cx| Player {
                 jumps: jumps.clone(),
+                interactive: true,
                 overlay: cx.new(|_| {
                     let overlay = Overlay::default();
                     overlay.state.borrow_mut().clock.observe(3., false, 1., Instant::now());
@@ -454,6 +456,38 @@ mod tests {
             cx.run_until_parked();
             assert!(state.borrow().interaction.hover.is_none());
             assert_eq!(jumps.get(), 1);
+
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.run_until_parked();
+            assert!(state.borrow().interaction.hover.is_some());
+            state.borrow_mut().clock.observe(10., false, 1., Instant::now());
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                player.update(cx, |player, cx| {
+                    player.interactive = false;
+                    player.overlay.read(cx).clear_hover();
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            assert!(state.borrow().interaction.hover.is_none());
+            assert_eq!(state.borrow().layout.as_ref().unwrap().active.len(), 1);
+            cx.simulate_click(center, Modifiers::default());
+            assert_eq!(jumps.get(), 1);
+            state.borrow_mut().clock.observe(10.5, false, 1., Instant::now());
+            cx.update(|_, cx| {
+                player.update(cx, |player, cx| {
+                    player.interactive = true;
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            let resumed = state.borrow().interaction.drawn[0].bounds;
+            assert!(resumed.left() < bounds.left());
+            cx.simulate_mouse_move(resumed.center(), None, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(state.borrow().interaction.hover.unwrap().target, Some(12));
         }
     }
 
