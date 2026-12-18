@@ -47,11 +47,12 @@ impl LiveView {
         };
         self.close_control_panel();
         self.controls_locked = false;
-        self.overlay.reset();
+        self.overlay.suspend(cx);
         self.hint.clear();
         self.expanded_chat.clear();
         self.details_open = false;
         FullscreenMode::toggle(&mut self.fullscreen, mode, window);
+        ui_kit::ui::player::overlay::restore_after_shortcut(window, cx);
         if self.fullscreen.is_some() {
             self.fullscreen_focus = origin;
             window.focus(&self.focus, cx);
@@ -68,7 +69,7 @@ impl LiveView {
     }
 
     pub fn hide_overlay(&mut self, cx: &mut Context<Self>) {
-        self.overlay.reset();
+        self.overlay.reset(cx);
         self.hint.clear();
         cx.notify();
     }
@@ -78,7 +79,7 @@ impl LiveView {
         if self.controls_locked {
             self.close_control_panel();
             self.expanded_chat.clear();
-            self.overlay.reset();
+            self.overlay.suspend(cx);
         } else {
             self.show_controls(window, cx);
         }
@@ -135,7 +136,10 @@ impl LiveView {
             return true;
         }
         match shortcut {
-            Shortcut::PlayPause => self.toggle_pause(cx),
+            Shortcut::PlayPause => {
+                ui_kit::ui::player::overlay::restore_after_shortcut(window, cx);
+                self.toggle_pause(cx);
+            }
             Shortcut::Fullscreen if !self.audio_only => {
                 self.change_fullscreen(FullscreenMode::Native, window, cx)
             }

@@ -206,7 +206,7 @@ pub struct LiveView {
     timer: Entity<shutdown::Timer>,
     _timer_events: Subscription,
     _browse_changes: [Subscription; 2],
-    _input_events: [Subscription; 5],
+    _input_events: [Subscription; 6],
 }
 
 #[derive(Clone, Copy)]
@@ -244,6 +244,7 @@ impl LiveView {
         let focus = cx.focus_handle().tab_stop(true);
         let controls_focus = cx.focus_handle();
         let input_events = [
+            cx.on_release(|view, cx| view.overlay.cursor.restore(cx)),
             cx.on_focus_in(&controls_focus, window, |view, window, cx| {
                 view.show_controls(window, cx);
             }),
@@ -251,10 +252,11 @@ impl LiveView {
                 view.refresh_controls(window, cx);
             }),
             cx.on_blur(&focus, window, |view, _, _| view.player_focus_lost()),
-            cx.observe_window_activation(window, |view, window, _| {
+            cx.observe_window_activation(window, |view, window, cx| {
                 if !window.is_window_active() {
                     view.player_focus_lost();
                 }
+                view.refresh_controls(window, cx);
             }),
             cx.observe_window_bounds(window, |view, window, cx| view.sync_menu_controls(window, cx)),
         ];
@@ -491,7 +493,7 @@ impl LiveView {
         self.fullscreen = None;
         self.theater = false;
         self.controls_locked = false;
-        self.overlay.reset();
+        self.overlay.reset(cx);
         self.fullscreen_focus = None;
         self.expanded_chat.clear();
         self.details_open = false;

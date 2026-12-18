@@ -172,3 +172,28 @@ fn cached_live_chat_tracks_new_messages_and_clear() {
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(live.read(cx).chat.timeline.state.item_count(), 0));
 }
+
+#[test]
+fn exiting_theater_with_the_keyboard_restores_the_cursor() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    let (live, cx) = live_window(&mut app);
+    cx.update(|window, cx| {
+        window.activate_window();
+        live.update(cx, |view, cx| {
+            if !view.is_theater(window) {
+                view.toggle_theater(window, cx);
+            }
+            window.focus(&view.focus, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(live.read(cx).is_theater(window));
+        cx.set_cursor_visibility(gpui_kit::CursorVisibility::HiddenUntilMouseMoves);
+    });
+    cx.simulate_keystrokes("t");
+    cx.update(|window, cx| {
+        assert!(!live.read(cx).is_theater(window));
+        assert!(cx.is_cursor_visible());
+    });
+}

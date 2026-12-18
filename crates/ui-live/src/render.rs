@@ -292,6 +292,7 @@ impl LiveView {
             .focus_visible(|stage| stage.border_1().border_color(rgb(self.palette.accent)))
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
+                view.overlay.cursor.hovered = *hovered;
                 if *hovered {
                     view.show_controls(window, cx);
                 } else {
@@ -1284,7 +1285,7 @@ impl PipSource for LiveView {
             self.theater = false;
             self.expanded_chat.clear();
             self.controls_locked = false;
-            self.overlay.reset();
+            self.overlay.reset(cx);
         }
         self.sync_playback_resources(window, cx);
         self.sync_menu_controls(window, cx);
