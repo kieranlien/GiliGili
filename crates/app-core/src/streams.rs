@@ -15,6 +15,7 @@ pub use preview::{VideoPreview, PreviewTarget, PreviewProgress};
 pub use quality::{
     AudioQualityPreference, LiveQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference,
 };
+pub use routes::is_pcdn_host;
 pub(crate) use routes::RouteHistory;
 use routes::{RecentRoutes, RouteOrder};
 
@@ -481,14 +482,16 @@ impl StreamCatalog {
     }
 
     pub fn cdn_probes(&self, selection: Selection) -> Vec<CdnEndpoint> {
-        cdn_endpoints(
+        let mut endpoints = cdn_endpoints(
             self.video
                 .get(selection.video)
                 .into_iter()
                 .flat_map(|track| &track.sources)
                 .flat_map(|source| source.segments.first().into_iter().flatten()),
             &self.referer,
-        )
+        );
+        endpoints.sort_by_key(|endpoint| is_pcdn_host(&endpoint.host));
+        endpoints
     }
 
     pub fn add_video(&mut self, quality: u32, label: String, codec: Option<Codec>, source: VideoSource) {
@@ -525,12 +528,16 @@ impl VideoSource {
             }
             let mut edl = String::from("edl://");
             let first_host = url_host(first);
+            let order = RouteOrder {
+                preferred: first_host.as_deref(),
+                ..RouteOrder::default()
+            };
             for (index, url) in std::iter::once(first)
                 .chain(
                     self.segments
                         .iter()
                         .skip(1)
-                        .filter_map(|segment| preferred_urls(segment, first_host.as_deref()).next()),
+                        .filter_map(|segment| segment.iter().min_by_key(|url| order.key(url))),
                 )
                 .enumerate()
             {
@@ -560,18 +567,6 @@ fn cdn_endpoints<'a>(urls: impl IntoIterator<Item = &'a String>, referer: &str) 
             })
         })
         .collect()
-}
-
-fn preferred_urls<'a>(
-    urls: &'a [String],
-    host: Option<&'a str>,
-) -> impl Iterator<Item = &'a String> + 'a {
-    urls.iter()
-        .filter(move |url| host.is_some() && url_host(url).as_deref() == host)
-        .chain(
-            urls.iter()
-                .filter(move |url| host.is_none() || url_host(url).as_deref() != host),
-        )
 }
 
 fn codec_rank(codec: Option<Codec>, codecs: &[Codec]) -> usize {

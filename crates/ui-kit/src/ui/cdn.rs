@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
-use app_core::streams::CdnEndpoint;
+use app_core::streams::{CdnEndpoint, is_pcdn_host};
 use gpui_kit::{
     Context, Div, EventEmitter, Task,
     assets::IconName,
@@ -134,7 +134,7 @@ impl LineKind {
                 }
             }
         }
-        if short.starts_with("xy") || host.contains("mcdn") || short.starts_with("b-") {
+        if is_pcdn_host(host) {
             Self::Pcdn
         } else {
             Self::Other

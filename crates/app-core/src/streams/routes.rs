@@ -95,15 +95,17 @@ impl RouteSuccess {
     }
 }
 
+pub fn is_pcdn_host(host: &str) -> bool {
+    host.starts_with("xy") || host.contains("mcdn") || host.starts_with("b-")
+}
+
 impl RouteOrder<'_> {
-    pub(super) fn key(&self, url: &str) -> (bool, bool, bool) {
-        if self.preferred.is_none() && self.recent.is_none() && self.affinity.is_none() {
-            return (false, false, false);
-        }
+    pub(super) fn key(&self, url: &str) -> (bool, bool, bool, bool) {
         let url = Url::parse(url).ok();
         let host = url.as_ref().and_then(Url::host_str);
         (
             self.preferred.is_some_and(|preferred| host != Some(preferred)),
+            host.is_some_and(is_pcdn_host),
             self.recent
                 .is_some_and(|recent| url.as_ref().is_none_or(|url| &url.origin() != recent)),
             self.affinity.is_some_and(|affinity| host != Some(affinity)),
@@ -117,6 +119,26 @@ mod tests {
     use crate::streams::{
         AudioQuality, AudioTrack, AudioTranslation, PlaybackAccess, VideoQuality, VideoSource,
     };
+
+    #[test]
+    fn automatic_routes_keep_edge_nodes_last_even_after_success() {
+        let edge = "https://xy123.mcdn.bilivideo.cn/v";
+        let peer = "https://b-peer.bilivideo.com/v";
+        let cloud = "https://upos-sz-mirrorali.bilivideo.com/v";
+        let ordinary = "https://cn-example.bilivideo.com/v";
+        let recent = Url::parse(edge).unwrap().origin();
+        let mut urls = [edge, ordinary, peer, cloud];
+        let order = RouteOrder {
+            recent: Some(&recent),
+            affinity: Some("b-peer.bilivideo.com"),
+            ..Default::default()
+        };
+        urls.sort_by_cached_key(|url| order.key(url));
+        assert_eq!(urls, [ordinary, cloud, edge, peer]);
+        let manual = RouteOrder { preferred: Some("b-peer.bilivideo.com"), ..order };
+        urls.sort_by_cached_key(|url| manual.key(url));
+        assert_eq!(urls, [peer, ordinary, cloud, edge]);
+    }
 
     #[test]
     fn promotes_recent_video_and_audio_origins_independently() {
