@@ -298,6 +298,7 @@ impl StreamState {
 
         let ready = self.playback_ready && sample.seeking == Some(false);
         if let Some(pending) = &self.seek
+            && pending.started
             && ready
             && position.is_some()
             && (self.seek_restarted || (status.position - pending.position).abs() < SEEK_TOLERANCE)

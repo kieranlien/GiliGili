@@ -152,6 +152,10 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
 
     stream.begin_poll();
     stream.command(&Command::Replay { revision: 8 }, now);
+    stream.update_status(&mut status, at(0., Some(false)), now);
+    assert_eq!(status.seek_revision, 7);
+    stream.observe(StreamEvent::Seeking);
+    stream.observe(StreamEvent::Restarted);
     stream.update_status(&mut status, at(0., None), now);
     assert_eq!(status.seek_revision, 7);
     assert_eq!(status.confirmed_position, None);
@@ -192,6 +196,34 @@ fn stalled_stream_retries_once_until_playback_advances() {
     assert_eq!(stream.stalled_position(&status, at(23), None), Ok(None));
     status.phase = Phase::Buffering;
     assert_eq!(stream.stalled_position(&status, at(28), None), Ok(status.confirmed_position));
+}
+
+#[test]
+fn a_speculative_position_does_not_cancel_paused_seek_recovery() {
+    let mut stream = StreamState::new(false, true);
+    stream.observe(StreamEvent::Loaded);
+    stream.observe(StreamEvent::Restarted);
+    assert_eq!(stream.prepare(Duration::ZERO, false, || true), Ok(true));
+    let now = Instant::now();
+    let mut status = Status::default();
+    stream.command(&Command::SeekTo { position: 20., revision: 2 }, now);
+    stream.update_status(
+        &mut status,
+        PositionSample {
+            paused: true,
+            position: Some(20.),
+            seeking: Some(false),
+            ..Default::default()
+        },
+        now,
+    );
+    assert_eq!(status.seek_revision, 0);
+    assert_eq!(status.confirmed_position, None);
+    stream.observe(StreamEvent::Seeking);
+    assert_eq!(
+        stream.stalled_position(&status, now + Duration::from_secs(4), None),
+        Ok(Some(Duration::from_secs(20)))
+    );
 }
 
 #[test]
