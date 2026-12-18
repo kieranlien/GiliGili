@@ -81,7 +81,6 @@ impl FavoritesView {
                         let (kind, _) = options[index];
                         if view.notes != kind {
                             view.notes = kind;
-                            view.notice = None;
                             view.first(cx);
                         }
                     }))
@@ -243,7 +242,12 @@ impl FavoritesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change(window, cx, None, move |api, account| {
+        let receipt = if subscribed {
+            "已订阅"
+        } else {
+            "已取消订阅"
+        };
+        self.change(window, cx, receipt.into(), move |api, account| {
             api.favorites().set_favorite_subscription(account, id, subscribed)
         });
     }
@@ -266,6 +270,7 @@ impl FavoritesView {
                     .small()
                     .ghost()
                     .label("清空选择")
+                    .disabled(self.busy())
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.selected_notes.clear();
                         cx.notify();
@@ -449,7 +454,7 @@ impl FavoritesView {
                     if let FavoriteEntryTarget::Pgc { season, status } = action {
                         view.set_pgc_follow(season, status, FollowStatus::Unfollowed, window, cx);
                     } else {
-                        view.change(window, cx, None, move |api, account| {
+                        view.change(window, cx, "已取消收藏".into(), move |api, account| {
                             api.favorite_categories().remove_favorite_entry(account, action)
                         });
                     }
@@ -598,7 +603,7 @@ impl FavoritesView {
                         Button::new("choose-favorite-cover")
                             .label("选择封面")
                             .disabled(busy)
-                            .on_click(cx.listener(|view, _, _, cx| view.choose_cover(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| view.choose_cover(window, cx))),
                     )
                     .when_some(selected_cover, |bar, name| bar.child(self.caption(name)))
                     .when(editor.cover.is_some() || editor.local_cover.is_some(), |bar| {
@@ -674,14 +679,9 @@ impl FavoritesView {
                         .disabled(busy)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             let text = text.read(cx).value().to_string();
-                            view.change(
-                                window,
-                                cx,
-                                Some("已分享到动态".into()),
-                                move |api, account| {
-                                    api.favorites().share_favorite_folder(account, folder, &text)
-                                },
-                            );
+                            view.change(window, cx, "已分享到动态".into(), move |api, account| {
+                                api.favorites().share_favorite_folder(account, folder, &text)
+                            });
                         })),
                 )
             }
@@ -704,11 +704,12 @@ impl FavoritesView {
         let Read::Ready(data) = &self.data else {
             return body;
         };
-        if self.panel.is_some() || self.work.is_some() {
+        if self.panel.is_some() {
             return body;
         }
         let owner = cx.weak_entity();
         match data.next() {
+            Append::Ready(_) if self.work.is_some() => body,
             Append::Ready(number) => {
                 let number = *number;
                 ui::page::on_list_near_bottom(
@@ -733,6 +734,7 @@ impl FavoritesView {
                                 .small()
                                 .ghost()
                                 .label("重试")
+                                .disabled(self.work.is_some())
                                 .on_click(cx.listener(move |view, _, _, cx| view.append(number, cx))),
                         ),
                 )
@@ -784,9 +786,7 @@ impl Render for FavoritesView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(header)
-            .children(self.notice.as_ref().map(|notice| self.caption(notice)))
-            .when(self.work.is_some(), |header| header.child(self.caption("正在处理…")));
+            .child(header);
         let detail = PageLayout::library(&self.scroll, header, list).render();
         self.with_directory(detail, cx)
     }

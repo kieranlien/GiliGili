@@ -94,6 +94,7 @@ impl Location {
 
 #[derive(Clone)]
 pub enum FavoritesEvent {
+    RefreshFailed(&'static str),
     Open(LinkTarget),
     Video { link: VideoLink, card: VideoCard, play_now: bool },
     Show(Location),
@@ -357,7 +358,6 @@ pub struct FavoritesView {
     work: Option<Task<()>>,
     data: Read<Page>,
     panel: Option<Panel>,
-    notice: Option<String>,
     palette: Palette,
     width: f32,
     scroll: ScrollHandle,
@@ -505,7 +505,6 @@ impl FavoritesView {
             work: None,
             data: Read::Idle,
             panel: None,
-            notice: None,
             palette: Palette::LIGHT,
             width: 720.,
             scroll: ScrollHandle::new(),
@@ -590,7 +589,6 @@ impl FavoritesView {
         self.details = CollectionDetails::default();
         self.batch_selection = None;
         self.panel = None;
-        self.notice = None;
         if self.uid.is_some_and(|uid| {
             VideoIdentity::selected(&ui_core::services::application(cx))
                 .ok()
@@ -622,7 +620,6 @@ impl FavoritesView {
         }
         if !self.busy() {
             self.panel = None;
-            self.notice = None;
             if self.search_delay.is_some() {
                 self.search(cx);
             }
@@ -636,7 +633,6 @@ impl FavoritesView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
         self.first_with_folders(LoadMode::Refresh, cx);
     }
 
@@ -668,7 +664,6 @@ impl FavoritesView {
         if self.keyword != keyword {
             self.batch_selection = None;
             self.keyword = keyword;
-            self.notice = None;
             self.first(cx);
         }
     }
@@ -697,7 +692,6 @@ impl FavoritesView {
         if !keyword.is_empty() || !self.keyword.is_empty() {
             self.keyword = keyword;
             self.batch_selection = None;
-            self.notice = None;
             self.first(cx);
         } else {
             cx.notify();
@@ -858,8 +852,7 @@ impl FavoritesView {
                         cx.notify();
                     }
                     Err(_) => {
-                        view.notice = Some("未能更新收藏夹目录".into());
-                        cx.notify();
+                        cx.emit(FavoritesEvent::RefreshFailed("未能更新收藏夹目录"));
                     }
                 }
             });
@@ -1001,7 +994,6 @@ impl FavoritesView {
         let api = ui_core::services::application(cx);
         let uid = self.uid;
         let revision = self.revision;
-        self.notice = None;
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -1021,7 +1013,7 @@ impl FavoritesView {
                 view.work = None;
                 match result {
                     Ok(value) => finish(view, value, window, cx),
-                    Err(error) => view.notice = Some(error.to_string()),
+                    Err(error) => window.push_notification(error.to_string(), cx),
                 }
                 if view.search_delay.is_some() {
                     view.search(cx);
@@ -1036,7 +1028,7 @@ impl FavoritesView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        receipt: Option<String>,
+        receipt: String,
         request: impl FnOnce(&Application, &VideoAccount<'_>) -> Result<(), RequestError> + Send + 'static,
     ) {
         if self.uid.is_none() {
@@ -1053,13 +1045,7 @@ impl FavoritesView {
                 request(api, account)
             },
             move |view, (), window, cx| {
-                if let Some(receipt) = receipt {
-                    if matches!(view.location, Location::Detail { .. }) {
-                        view.notice = Some(receipt);
-                    } else {
-                        window.push_notification(receipt, cx);
-                    }
-                }
+                window.push_notification(receipt, cx);
                 if view.tab == tab {
                     view.panel = None;
                     view.first_with_folders(LoadMode::Refresh, cx);
@@ -1115,6 +1101,12 @@ impl FavoritesView {
                         fallback,
                     );
                 }
+                let receipt = match &change {
+                    FolderChange::Save(_) => "已保存收藏夹",
+                    FolderChange::Delete(_) => "已删除收藏夹",
+                    FolderChange::Sort(_) => "已保存收藏夹排序",
+                };
+                window.push_notification(receipt, cx);
                 change.apply(&mut view.folders);
                 if view.directory.is_some() {
                     view.select_default_folder();
@@ -1152,7 +1144,15 @@ impl FavoritesView {
                 api.seasons().set_season_follow(season, previous, next, account)?;
                 Ok(FollowChange::new(account.mid, season, next, kind))
             },
-            move |view, change, _, cx| {
+            move |view, change, window, cx| {
+                window.push_notification(
+                    if next == FollowStatus::Unfollowed {
+                        "已取消追更"
+                    } else {
+                        "已更新追更状态"
+                    },
+                    cx,
+                );
                 publish_follow_change(cx, change, revision);
                 if view.tab == tab {
                     view.panel = None;
@@ -1182,13 +1182,13 @@ impl FavoritesView {
                 }
                 Ok(episodes)
             },
-            move |view, episodes, _, cx| {
+            move |view, episodes, window, cx| {
                 if view.tab != tab {
                     return;
                 }
                 match ui_core::playback::ListPlayback::new(episodes, action, cx) {
                     Some(playback) => cx.emit(FavoritesEvent::Playlist(playback)),
-                    None => view.notice = Some("暂无可连续播放的视频。".into()),
+                    None => window.push_notification("暂无可连续播放的视频。", cx),
                 }
             },
         );
@@ -1229,7 +1229,7 @@ impl FavoritesView {
                     account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
                 api.add_watch_later(account.mid, account.cookie, account.csrf()?, &video)
             },
-            |view, (), _, _| view.notice = Some("已加入稍后再看".into()),
+            |_, (), window, cx| window.push_notification("已加入稍后再看", cx),
         );
     }
 
@@ -1241,7 +1241,6 @@ impl FavoritesView {
     ) {
         if !resources.is_empty() {
             self.panel = Some(Panel::Confirm(Confirmation::Remove { folder, resources }));
-            self.notice = None;
             cx.notify();
         }
     }
@@ -1255,7 +1254,6 @@ impl FavoritesView {
 
     fn confirm_note_deletion(&mut self, kind: NoteKind, ids: Vec<NonZeroU64>, cx: &mut Context<Self>) {
         self.panel = Some(Panel::Confirm(Confirmation::DeleteNotes { kind, ids }));
-        self.notice = None;
         cx.notify();
     }
 
@@ -1277,7 +1275,7 @@ impl FavoritesView {
         };
         let receipt = format!("已{action} {} 项到「{}」", resources.len(), target.title);
         let to = target.id;
-        self.change(window, cx, Some(receipt), move |api, account| {
+        self.change(window, cx, receipt, move |api, account| {
             api.favorites()
                 .transfer_favorite_resources(account, operation, from, to, &resources)?;
             api.invalidate_folders(account.mid, &[from, to]);
@@ -1313,16 +1311,16 @@ impl FavoritesView {
         cx.notify();
     }
 
-    fn choose_cover(&mut self, cx: &mut Context<Self>) {
+    fn choose_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("选择收藏夹封面".into()),
         });
-        self.work = Some(cx.spawn(async move |view, cx| {
+        self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = prompt.await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.work = None;
                 match result {
                     Ok(Ok(Some(paths))) => {
@@ -1331,7 +1329,7 @@ impl FavoritesView {
                         }
                     }
                     Ok(Ok(None)) => {}
-                    _ => view.notice = Some("无法打开文件选择器。".into()),
+                    _ => window.push_notification("无法打开文件选择器。", cx),
                 }
                 cx.notify();
             });
@@ -1355,8 +1353,7 @@ impl FavoritesView {
             || draft.title.chars().count() > 20
             || draft.intro.chars().count() > 200
         {
-            self.notice = Some("名称须为 1–20 个字符，简介最多 200 个字符。".into());
-            cx.notify();
+            window.push_notification("名称须为 1–20 个字符，简介最多 200 个字符。", cx);
             return;
         }
         self.change_directory(
@@ -1387,7 +1384,7 @@ impl FavoritesView {
             move |api, account| {
                 source.all(api, account.map(|account| account.cookie), Some(MANUAL_SORT_LIMIT))
             },
-            move |view, items, _, cx| {
+            move |view, items, window, cx| {
                 if view.tab != tab {
                     return;
                 }
@@ -1398,7 +1395,7 @@ impl FavoritesView {
                         .collect(),
                 );
                 if order.items.len() < 2 {
-                    view.notice = Some("至少需要两项可排序内容。".into());
+                    window.push_notification("至少需要两项可排序内容。", cx);
                     return;
                 }
                 view.panel = Some(Panel::ResourceOrder { folder, order });
@@ -1414,7 +1411,7 @@ impl FavoritesView {
         };
         let folder = *folder;
         let desired: Vec<_> = order.items.iter().map(|(id, _)| *id).collect();
-        self.change(window, cx, None, move |api, account| {
+        self.change(window, cx, "已保存收藏内容排序".into(), move |api, account| {
             api.favorites().sort_favorite_resources(account, folder, &desired)?;
             api.invalidate_folders(account.mid, &[folder]);
             Ok(())
@@ -1471,14 +1468,13 @@ impl FavoritesView {
                         api.invalidate_folders(account.mid, &[id]);
                         Ok(FolderChange::Delete(id))
                     },
-                    |view, window, cx| {
+                    |view, _, cx| {
                         view.panel = None;
                         if view.directory.is_some() {
                             view.reset_location(Location::Favorites, FavoritesTab::Videos);
                             view.select_default_folder();
                             view.first(cx);
                         } else {
-                            window.push_notification("已删除收藏夹", cx);
                             cx.emit(FavoritesEvent::CloseFolder);
                         }
                     },
@@ -1494,12 +1490,9 @@ impl FavoritesView {
         };
         let confirm = confirm.clone();
         let receipt = match &confirm {
-            Confirmation::Clean(_) => Some("已清除收藏夹中的失效内容".into()),
-            Confirmation::Remove { resources, .. } => Some(format!("已移除 {} 项收藏", resources.len())),
-            Confirmation::DeleteNotes { ids, .. } if ids.len() > 1 => {
-                Some(format!("已删除 {} 条笔记", ids.len()))
-            }
-            _ => None,
+            Confirmation::Clean(_) => "已清除收藏夹中的失效内容".into(),
+            Confirmation::Remove { resources, .. } => format!("已移除 {} 项收藏", resources.len()),
+            Confirmation::DeleteNotes { ids, .. } => format!("已删除 {} 条笔记", ids.len()),
         };
         self.change(window, cx, receipt, move |api, account| match confirm {
             Confirmation::Clean(id) => {

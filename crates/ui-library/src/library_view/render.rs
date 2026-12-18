@@ -406,13 +406,7 @@ impl LibraryView {
                     row.child(ui::caption(self.palette).child("刷新失败，显示上次结果"))
                 }),
                 more,
-            ))
-            .children(
-                self.actions
-                    .notice
-                    .as_ref()
-                    .map(|notice| ui::caption(self.palette).child(notice.clone())),
-            );
+            ));
         if items.is_empty() {
             if prefetch || matches!(next, Some(Append::Loading { .. })) {
                 return section.child(rail.placeholder(cx));
@@ -689,7 +683,7 @@ impl LibraryView {
                 let video = match list {
                     LibraryList::WatchLater => {
                         let remove = self.remove_later_item(item, cx);
-                        video.watch_later_item(remove)
+                        video.watch_later_item(true, remove)
                     }
                     LibraryList::History => video,
                 };
@@ -895,16 +889,6 @@ impl Render for LibraryView {
                 })
             })
             .id("library-items")
-            .children(self.actions.notice.as_ref().map(|notice| {
-                div()
-                    .py_1()
-                    .text_sm()
-                    .text_color(rgb(self.palette.muted))
-                    .child(notice.clone())
-            }))
-            .when(busy, |list| {
-                list.child(div().text_sm().text_color(rgb(self.palette.muted)).child("正在处理…"))
-            })
             .child(body)
             .children(self.append_status(cx));
         PageLayout::library(&self.scroll, header, list).render()

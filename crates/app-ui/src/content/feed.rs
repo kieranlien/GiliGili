@@ -593,7 +593,7 @@ pub(crate) struct HomeFeeds {
     platform_owner: Option<NonZeroU64>,
     platform_blocks: PlatformBlocks,
     pub(crate) local_blocks: BTreeMap<NonZeroU64, String>,
-    platform_notice: Option<String>,
+    pub(crate) block_error: Option<String>,
     platform_request: Option<Task<()>>,
     actions: CardActions,
     preview: Option<preview::Preview>,
@@ -611,7 +611,7 @@ impl HomeFeeds {
             platform_owner: None,
             platform_blocks: PlatformBlocks::current(cx),
             local_blocks: BTreeMap::new(),
-            platform_notice: None,
+            block_error: None,
             platform_request: None,
             actions: CardActions::default(),
             preview: None,
@@ -694,6 +694,7 @@ impl MainView {
             _ => None,
         };
         if previous.main != revision.main {
+            self.home_feeds.actions.later = Default::default();
             self.home_feeds.platform_request = None;
             self.publish_blocks(PlatformBlocks::default(), cx);
             self.refresh_platform_blocks(cx);
@@ -763,7 +764,7 @@ impl MainView {
                 self.blacklist.retain_local_selection(|uid| blocked.contains_key(uid));
                 self.home_feeds.local_blocks = blocked;
             }
-            Err(error) => self.home_feeds.actions.notice = Some(error.to_string()),
+            Err(error) => self.home_feeds.block_error = Some(error.to_string()),
         }
         cx.notify();
     }
@@ -1167,7 +1168,7 @@ impl MainView {
         let owner = match self.account_view.read(cx).snapshot() {
             Ok(saved) => saved.selected_account(Purpose::Main).map(|account| account.mid),
             Err(error) => {
-                self.home_feeds.platform_notice = Some(error.to_owned());
+                self.home_feeds.block_error = Some(error.to_owned());
                 cx.notify();
                 return;
             }
@@ -1178,7 +1179,6 @@ impl MainView {
             self.home_feeds.platform_request = None;
         }
         if owner.is_none() {
-            self.home_feeds.platform_notice = None;
             self.home_feeds.platform_request = None;
             return;
         }
@@ -1202,10 +1202,9 @@ impl MainView {
                 match result {
                     Ok(blocked) => {
                         view.publish_blocks(PlatformBlocks(blocked.into()), cx);
-                        view.home_feeds.platform_notice = None;
                     }
                     Err(error) => {
-                        view.home_feeds.platform_notice = Some(format!("无法更新平台黑名单。{error}"))
+                        view.home_feeds.block_error = Some(format!("无法更新平台黑名单。{error}"))
                     }
                 }
                 cx.notify();

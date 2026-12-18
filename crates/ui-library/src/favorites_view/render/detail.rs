@@ -267,7 +267,6 @@ impl FavoritesView {
                             move |_, _, cx| {
                                 let _ = clean_view.update(cx, |view, cx| {
                                     view.panel = Some(Panel::Confirm(Confirmation::Clean(folder)));
-                                    view.notice = None;
                                     cx.notify();
                                 });
                             },
@@ -294,7 +293,6 @@ impl FavoritesView {
                                         InputState::new(window, cx).placeholder("分享留言（可选）")
                                     });
                                     view.panel = Some(Panel::Share { folder, text });
-                                    view.notice = None;
                                     cx.notify();
                                 });
                             },

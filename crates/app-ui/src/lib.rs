@@ -2134,6 +2134,9 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui_core::services::CachePolicy::record_activity(cx);
+        if let Some(error) = self.home_feeds.block_error.take() {
+            window.defer(cx, move |window, cx| window.push_notification(error, cx));
+        }
         if cx.reduce_motion() {
             self.reduce_live_preview_motion(window, cx);
             self.reduce_feed_preview_motion(window, cx);

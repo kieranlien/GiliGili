@@ -286,11 +286,6 @@ impl LibraryView {
         }
     }
 
-    pub fn set_watch_sync_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
-        self.actions.notice = error;
-        cx.notify();
-    }
-
     pub fn session_offset(&self) -> f32 {
         if self.keyword.is_empty()
             && self.watch_later == WatchLaterQuery::default()
@@ -359,7 +354,6 @@ impl LibraryView {
         if self.actions.working() {
             return;
         }
-        self.actions.notice = None;
         self.keyword = self.search.read(cx).value().trim().to_owned();
         self.first_page(&[], cx);
     }
@@ -369,7 +363,6 @@ impl LibraryView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.actions.notice = None;
         self.refresh_history_status(cx);
         self.first_page(&[], cx);
     }

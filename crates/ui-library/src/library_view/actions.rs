@@ -17,7 +17,6 @@ use super::{LibraryAccount, LibraryEvent, LibraryList, LibraryView};
 #[derive(Default)]
 pub(super) struct Actions {
     work: Option<Task<()>>,
-    pub(super) notice: Option<String>,
     pub(super) transfer: Option<TransferFolders>,
 }
 
@@ -105,9 +104,9 @@ impl Change {
         }
     }
 
-    fn receipt(&self) -> Option<String> {
-        let receipt = match self {
-            Self::RemoveLater(aids) if aids.len() > 1 => {
+    fn receipt(&self) -> String {
+        match self {
+            Self::RemoveLater(aids) => {
                 format!("已从稍后再看删除 {} 项", aids.len())
             }
             Self::ClearLater(cleanup) => match cleanup {
@@ -122,13 +121,13 @@ impl Change {
                 };
                 format!("已{action} {} 项到「{}」", aids.len(), folder.title)
             }
-            Self::RemoveHistory(keys) if keys.len() > 1 => {
+            Self::RemoveHistory(keys) => {
                 format!("已删除 {} 条观看记录", keys.len())
             }
             Self::ClearHistory => "已清空观看记录".into(),
-            _ => return None,
-        };
-        Some(receipt)
+            Self::PauseHistory(true) => "已暂停观看记录".into(),
+            Self::PauseHistory(false) => "已恢复观看记录".into(),
+        }
     }
 }
 
@@ -164,7 +163,6 @@ impl LibraryView {
         complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let revision = self.account_revision;
-        self.actions.notice = None;
         self.actions.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = request.await;
             let _ = view.update_in(cx, |view, window, cx| {
@@ -293,12 +291,13 @@ impl LibraryView {
             window,
             cx,
             move |api| api.favorites().favorite_folders(account.uid, &account.cookie),
-            move |view, result, _, _| match result {
-                Ok(folders) if folders.is_empty() => {
-                    view.actions.notice = Some("当前账号没有收藏夹".into())
+            move |view, result, window, cx| match result {
+                Ok(folders) if folders.is_empty() => window.push_notification("当前账号没有收藏夹", cx),
+                Ok(folders) => {
+                    view.actions.transfer = Some(TransferFolders { operation, folders });
+                    window.push_notification("已加载收藏夹，请再次点击选择目标", cx);
                 }
-                Ok(folders) => view.actions.transfer = Some(TransferFolders { operation, folders }),
-                Err(error) => view.actions.notice = Some(format!("无法加载收藏夹。{error}")),
+                Err(error) => window.push_notification(format!("无法加载收藏夹。{error}"), cx),
             },
         );
     }
@@ -405,9 +404,7 @@ impl LibraryView {
     ) {
         match result {
             Ok(()) => {
-                if let Some(receipt) = change.receipt() {
-                    window.push_notification(receipt, cx);
-                }
+                window.push_notification(change.receipt(), cx);
                 match change {
                     Change::TransferLater(_, _, WatchLaterTransfer::Copy) => {
                         if let Some(selection) = &mut self.selection {
@@ -423,7 +420,7 @@ impl LibraryView {
                     _ => self.first_page(&[], cx),
                 }
             }
-            Err(error) => self.actions.notice = Some(format!("操作失败。{error}")),
+            Err(error) => window.push_notification(format!("操作失败。{error}"), cx),
         }
     }
 
@@ -454,12 +451,12 @@ impl LibraryView {
                 }
                 Ok(episodes)
             },
-            move |view, result, _, cx| match result {
+            move |_, result, window, cx| match result {
                 Ok(episodes) => match ui_core::playback::ListPlayback::new(episodes, action, cx) {
                     Some(playback) => cx.emit(LibraryEvent::Playlist(playback)),
-                    None => view.actions.notice = Some("当前列表没有可连续播放的普通视频。".into()),
+                    None => window.push_notification("当前列表没有可连续播放的普通视频。", cx),
                 },
-                Err(error) => view.actions.notice = Some(error.to_string()),
+                Err(error) => window.push_notification(error.to_string(), cx),
             },
         );
     }

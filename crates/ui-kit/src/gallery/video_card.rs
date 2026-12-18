@@ -134,7 +134,6 @@ impl VideoCardMenu {
         let mut cover = self.cover.clone()?;
         cover.anchor = self.anchor;
         cover.play = self.play.clone().map(|play| cx.new(|_| play));
-        cover.in_watch_later = self.watch_later_item.is_some();
         Some(cover)
     }
 
@@ -175,7 +174,10 @@ impl VideoCardMenu {
         self
     }
 
-    pub fn watch_later_item(mut self, item: impl Fn() -> PopupMenuItem + 'static) -> Self {
+    pub fn watch_later_item(mut self, added: bool, item: impl Fn() -> PopupMenuItem + 'static) -> Self {
+        if let Some(cover) = &mut self.cover {
+            cover.in_watch_later = added;
+        }
         self.watch_later_item = Some(Rc::new(item));
         self
     }

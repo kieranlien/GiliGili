@@ -186,12 +186,6 @@ impl MainView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .children(match page {
-                Page::Home(tab) => self
-                    .feed_status_bar(tab, palette, cx)
-                    .map(|bar| pane.column().child(bar)),
-                _ => None,
-            })
             .child(scroll_area)
             .when(show_actions, |content| {
                 content.child(ui::browse::scroll_actions(

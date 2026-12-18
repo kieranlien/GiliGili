@@ -51,7 +51,7 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         theme.window_radius = px(0.);
         theme.focus_ring = false;
         theme.scrollbar_mode = ScrollbarMode::Hover;
-        theme.notification.autohide_timeout = Duration::from_secs(3);
+        theme.notification.autohide_timeout = Duration::from_secs(2);
         motion::configure(&mut theme.motion);
 
         apply_colors(theme, palette);

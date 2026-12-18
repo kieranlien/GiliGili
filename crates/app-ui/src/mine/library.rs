@@ -1,7 +1,7 @@
 use std::{rc::Rc, time::Duration};
 
 use app_core::{links::LinkTarget, list::Progress};
-use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, prelude::*};
+use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, component::WindowExt, prelude::*};
 use ui_core::{
     actions::OpenSettings, content_links::LinkPlayback, incognito::Incognito,
     navigation::SettingsSection as Section, watch_sync,
@@ -86,6 +86,7 @@ impl MainView {
                     return;
                 }
                 match event {
+                    FavoritesEvent::RefreshFailed(message) => window.push_notification(*message, cx),
                     FavoritesEvent::Open(target) => view.open_link_target(target, window, cx),
                     FavoritesEvent::Video { link, card, play_now } => {
                         view.open_detail(
@@ -101,6 +102,7 @@ impl MainView {
                     }
                     FavoritesEvent::Show(location) => view.open_favorites(location.clone(), window, cx),
                     FavoritesEvent::Playlist(playback) => {
+                        window.push_notification("已载入播放列表", cx);
                         view.open_list_playback(playback, window, cx);
                     }
                     FavoritesEvent::CloseFolder => view.travel(-1, window, cx),
@@ -157,10 +159,20 @@ impl MainView {
                     if cx.global::<Incognito>().is_enabled() {
                         return;
                     }
-                    let saved = watch_sync::set_enabled(*enabled, cx);
-                    library.update(cx, |library, cx| library.set_watch_sync_error(saved.err(), cx));
+                    match watch_sync::set_enabled(*enabled, cx) {
+                        Ok(()) => window.push_notification(
+                            if *enabled {
+                                "已开启进度同步"
+                            } else {
+                                "已关闭进度同步"
+                            },
+                            cx,
+                        ),
+                        Err(error) => window.push_notification(error, cx),
+                    }
                 }
                 LibraryEvent::Playlist(playback) => {
+                    window.push_notification("已载入播放列表", cx);
                     view.open_list_playback(playback, window, cx);
                 }
                 LibraryEvent::Open { target, progress, play_now } => match target {

@@ -223,7 +223,7 @@ impl FavoritesView {
                         }
                     }
                     Err(RequestError::Network(_) | RequestError::Retryable(_)) if background => {
-                        view.notice = Some("刷新失败，已保留上次的收藏".into());
+                        cx.emit(FavoritesEvent::RefreshFailed("刷新失败，已保留上次的收藏"));
                     }
                     Err(error) => view.data = Read::Failed(error),
                 }

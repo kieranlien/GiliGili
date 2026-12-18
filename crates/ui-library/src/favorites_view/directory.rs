@@ -64,7 +64,6 @@ impl FavoritesView {
         self.batch_selection = None;
         self.selected_notes.clear();
         self.panel = None;
-        self.notice = None;
         self.scope = SearchScope::Current;
     }
 
