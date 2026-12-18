@@ -191,16 +191,22 @@ impl SettingsView {
         } else {
             selected == Section::Accounts
         };
+        let (tray_label, taskbar, tray, hide, minimize) = if cfg!(target_os = "macos") {
+            ("菜单栏图标", "Dock", "菜单栏", "隐藏到菜单栏", "最小化到菜单栏")
+        } else {
+            ("托盘图标", "任务栏", "系统托盘", "隐藏到托盘", "最小化到托盘")
+        };
         let matches = |card: Card, title: &str| {
             if filtering {
-                #[cfg(any(windows, target_os = "linux"))]
                 if card == Card::WindowAndSystem
                     && match title {
-                        "最小化主窗口时" => ["任务栏", "系统托盘", "最小化到托盘"]
-                            .iter()
-                            .any(|label| label.contains(query)),
+                        "最小化主窗口时" => {
+                            taskbar.to_lowercase().contains(query)
+                                || tray.contains(query)
+                                || minimize.contains(query)
+                        }
                         "关闭主窗口时" => {
-                            ["退出应用", "隐藏到托盘"].iter().any(|label| label.contains(query))
+                            ["退出应用", hide].iter().any(|label| label.contains(query))
                         }
                         _ => false,
                     }
@@ -471,31 +477,34 @@ impl SettingsView {
             },
             row(
                 Card::WindowAndSystem,
-                "托盘图标",
+                tray_label,
                 if cfg!(target_os = "macos") {
-                    ""
+                    "关闭后，仅在主窗口隐藏到菜单栏时显示图标"
                 } else {
                     "关闭后，仅在主窗口隐藏到托盘时显示图标"
                 },
                 self.settings_toggle(
                     "tray",
-                    "托盘图标",
+                    tray_label,
                     settings.window.tray,
                     |settings| &mut settings.window.tray,
                     cx,
                 )
                 .into_any_element(),
             ),
-            #[cfg(any(windows, target_os = "linux"))]
             row(
                 Card::WindowAndSystem,
                 "最小化主窗口时",
-                "托盘不可用时，窗口会最小化到任务栏",
+                if cfg!(target_os = "macos") {
+                    "菜单栏图标不可用时，窗口会最小化到 Dock"
+                } else {
+                    "托盘不可用时，窗口会最小化到任务栏"
+                },
                 {
                     use platform::desktop::MinimizeTarget;
                     segmented(
                         "main-window-minimize",
-                        [(MinimizeTarget::Taskbar, "任务栏"), (MinimizeTarget::Tray, "系统托盘")],
+                        [(MinimizeTarget::Taskbar, taskbar), (MinimizeTarget::Tray, tray)],
                         settings.window.minimize,
                         |view, target, window, cx| {
                             view.edit_settings(window, cx, |settings| settings.window.minimize = target)
@@ -509,7 +518,7 @@ impl SettingsView {
                 Card::WindowAndSystem,
                 "关闭主窗口时",
                 if cfg!(target_os = "macos") {
-                    ""
+                    "选择隐藏到菜单栏后，若图标不可用，主窗口会最小化到 Dock"
                 } else {
                     "选择隐藏到托盘后，若托盘不可用，主窗口会最小化到任务栏"
                 },
@@ -518,17 +527,7 @@ impl SettingsView {
 
                     segmented(
                         "main-window-close",
-                        [
-                            (
-                                CloseBehavior::KeepRunning,
-                                if cfg!(target_os = "macos") {
-                                    "保留后台运行"
-                                } else {
-                                    "隐藏到托盘"
-                                },
-                            ),
-                            (CloseBehavior::Quit, "退出应用"),
-                        ],
+                        [(CloseBehavior::KeepRunning, hide), (CloseBehavior::Quit, "退出应用")],
                         settings.window.close,
                         |view, close, window, cx| {
                             view.edit_settings(window, cx, |settings| settings.window.close = close)
