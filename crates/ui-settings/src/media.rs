@@ -297,12 +297,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(SECTION_GAP)
-            .child(section(
-                DECODING,
-                Some(hint("修改后下次播放生效", cx).into_any_element()),
-                decoding.map(|row| row.render(cx)),
-                cx,
-            ))
+            .child(section(DECODING, None, decoding.map(|row| row.render(cx)), cx))
             .child(section(
                 BUFFERING,
                 Some(reset.into_any_element()),

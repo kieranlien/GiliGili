@@ -717,7 +717,7 @@ impl SettingsView {
             })
             .when(
                 cards.is_empty() && !show_accounts && !show_cloud && !show_shortcut_link,
-                |rows| rows.child(ui::notice(palette, "没有匹配的设置", Some("试试其他关键词。"))),
+                |rows| rows.child(ui::notice(palette, "没有匹配的设置", None)),
             )
             .children(cards.into_iter().map(|(card, rows)| {
                 let note = card.note().map(|text| hint(text, cx).into_any_element());

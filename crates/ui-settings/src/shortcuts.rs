@@ -277,7 +277,7 @@ impl SettingsView {
         }
         let label = group.label();
         let aside = matches!(group, Group::PlaybackPage | Group::Navigation)
-            .then(|| hint("仅速查 · 不可修改", cx).into_any_element());
+            .then(|| hint("只读", cx).into_any_element());
         Some(section(label, aside, rows, cx))
     }
 
