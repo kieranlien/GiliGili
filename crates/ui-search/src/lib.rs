@@ -761,7 +761,7 @@ impl SearchView {
                     let index = if self.results_focused(window) {
                         keyboard.pointed_or_active()
                     } else {
-                        keyboard.focused(window).copied()
+                        keyboard.pointed_or_focused(keyboard.focused(window))
                     };
                     let Some((index, item)) =
                         index.and_then(|i| ready.items.get(i).map(|item| (i, item)))

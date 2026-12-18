@@ -89,12 +89,20 @@ impl<K: Clone + Eq> GridSelection<K> {
         })
     }
 
+    pub fn pointed_or_focused(&self, focused: Option<&K>) -> Option<K> {
+        self.pointed_or(Some(focused?))
+    }
+
     pub fn pointed_or_active(&self) -> Option<K> {
+        self.pointed_or(self.active())
+    }
+
+    fn pointed_or(&self, fallback: Option<&K>) -> Option<K> {
         self.hovered
             .borrow()
             .as_ref()
             .filter(|key| self.keys.contains(key))
-            .or(self.active())
+            .or(fallback)
             .cloned()
     }
 
@@ -411,6 +419,17 @@ mod tests {
         assert_eq!(selection.navigate(GridCommand::Down), Some(4));
         assert_eq!(selection.navigate(GridCommand::Down), Some(6));
         assert_eq!(selection.navigate(GridCommand::Up), Some(4));
+    }
+
+    #[test]
+    fn quick_look_prefers_hover_over_restored_card_focus() {
+        let mut selection = GridSelection::default();
+        selection.layout(0..4);
+        selection.select(&0);
+        assert_eq!(selection.pointed_or_focused(Some(&1)), Some(1));
+        selection.hovered.replace(Some(3));
+        assert_eq!(selection.pointed_or_focused(Some(&1)), Some(3));
+        assert_eq!(selection.pointed_or_focused(None), None);
     }
 
     #[test]

@@ -120,10 +120,11 @@ impl MainView {
                 let target = if self.grid_owns_focus(window, cx) {
                     keyboard.pointed_or_active()
                 } else {
-                    focused
+                    let card = focused
                         .iter()
                         .find(|(_, focus)| focus.play.is_focused(window))
-                        .map(|(target, _)| target.clone())
+                        .map(|(target, _)| target);
+                    keyboard.pointed_or_focused(card)
                 };
                 let Some(CardTarget::Video(id)) = &target else {
                     return false;
