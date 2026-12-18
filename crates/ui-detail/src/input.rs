@@ -309,7 +309,10 @@ impl DetailView {
             return true;
         }
         match shortcut {
-            Shortcut::PlayPause => self.toggle(window, cx),
+            Shortcut::PlayPause => {
+                ui_kit::ui::player::overlay::restore_after_shortcut(window, cx);
+                self.toggle(window, cx);
+            }
             Shortcut::Fullscreen if !self.media.audio_only => {
                 self.change_fullscreen(FullscreenMode::Native, window, cx)
             }

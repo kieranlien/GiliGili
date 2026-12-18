@@ -151,7 +151,8 @@ impl DetailView {
             origin: current.and(origin.clone()),
             ..Fullscreen::default()
         };
-        self.overlay = super::overlay::VodOverlay::default();
+        self.overlay.suspend(cx);
+        chrome::overlay::restore_after_shortcut(window, cx);
         self.hint.clear();
         if current.is_some() {
             window.focus(&self.focus, cx);
@@ -166,7 +167,7 @@ impl DetailView {
         self.fullscreen.locked = !self.fullscreen.locked;
         if self.fullscreen.locked {
             self.player_sidebar.close();
-            self.overlay = super::overlay::VodOverlay::default();
+            self.overlay.suspend(cx);
             self.close_control_panel();
             self.tools.close_panel();
             self.cancel_player_input(cx);
@@ -264,7 +265,7 @@ impl DetailView {
         }
         if !visibility.is_visible() {
             self.cancel_player_input(cx);
-            self.overlay.suspend();
+            self.overlay.suspend(cx);
             self.hint.clear();
         }
         let Playback::Active { player, status, .. } = &self.playback else {

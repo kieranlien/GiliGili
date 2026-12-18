@@ -555,7 +555,7 @@ pub struct DetailView {
     _shutdown_events: Subscription,
     _watched_events: [Subscription; 7],
     _sponsor: Subscription,
-    _input_events: [Subscription; 6],
+    _input_events: [Subscription; 7],
 }
 
 pub struct CommentWidthChanged(pub FeedWidth);
@@ -675,6 +675,7 @@ impl DetailView {
         window.focus(&focus, cx);
         let control_picker_focus = cx.focus_handle();
         let input_events = [
+            cx.on_release(|view, cx| view.overlay.cursor.restore(cx)),
             cx.on_focus_in(&controls_focus, window, |view, window, cx| {
                 view.refresh_controls(window, cx);
             }),
@@ -1656,6 +1657,8 @@ impl DetailView {
     fn toggle_theater(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_control_panel();
         self.layout.toggle();
+        self.show_controls(window, cx);
+        player::overlay::restore_after_shortcut(window, cx);
         self.scroll.set_offset(Default::default());
         if !window.last_input_was_keyboard() {
             window.focus(&self.focus, cx);
@@ -1785,7 +1788,7 @@ impl DetailView {
         if let Playback::Active { media_track, .. } = &self.playback {
             media_track.set_on_playback_page(false);
         }
-        self.overlay = overlay::VodOverlay::default();
+        self.overlay.reset(cx);
         self.close_control_panel();
         self.sync_online_viewers(false, cx);
         if let Some(presentation) = presentation {
@@ -1827,7 +1830,7 @@ impl DetailView {
         self.paused_while_hidden = false;
         self.fullscreen = Fullscreen::default();
         self.player_sidebar.close();
-        self.overlay = overlay::VodOverlay::default();
+        self.overlay.reset(cx);
         self.hint.clear();
         self.clear_screenshot(cx);
         self.close_control_panel();
@@ -2771,6 +2774,7 @@ impl DetailView {
             .id(("player-surface", usize::from(fullscreen)))
             .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
+                view.overlay.cursor.hovered = *hovered;
                 if *hovered {
                     view.show_controls(window, cx);
                 } else {
