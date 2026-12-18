@@ -131,8 +131,8 @@ jobs:
             build-essential bison ca-certificates cmake curl desktop-file-utils file git jq ninja-build pkg-config python3-pip zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
-            libasound2 libpulse0 libva-drm2 libva-x11-2 libvdpau1 libzimg2 liblcms2-2 \
-            libegl1 libgl1 libfribidi0 libharfbuzz0b libgnutls30
+            libasound2 libva-drm2 libva-x11-2 libvdpau1 libzimg2 liblcms2-2 \
+            libvulkan1 libfribidi0 libharfbuzz0b libgnutls30
           python3 -m pip install --timeout 90 --no-deps meson==1.11.0
 
       - *install-rustup
@@ -151,6 +151,8 @@ jobs:
         with:
           name: linux-libmpv-${{ runner.arch }}
           path: ${{ runner.temp }}/mpv/build
+
+      - run: echo "MPV_DIR=$RUNNER_TEMP/mpv/build" >> "$GITHUB_ENV"
 
       - name: Cache AppImage tools
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
@@ -252,7 +254,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils librsvg2-common dbus-daemon \
-            ffmpeg imagemagick pulseaudio pulseaudio-utils xauth xvfb fonts-noto-cjk
+            ffmpeg imagemagick pipewire pipewire-bin wireplumber xauth xvfb fonts-noto-cjk
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --install-deps-from=flathub --install-deps-only --assumeyes \
             target/flatpak/build scripts/linux/top.wenmou.giligili.yml
@@ -278,17 +280,9 @@ jobs:
 
       - name: Install Flatpak and test video and audio
         timeout-minutes: 5
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
-          PULSE_SINK: giligili_ci
         run: |
           flatpak install --user --noninteractive --bundle "dist/$ARTIFACT_NAME"
-          XDG_RUNTIME_DIR=$(mktemp -d)
-          export XDG_RUNTIME_DIR
-          pulseaudio --start --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000
-          pactl set-default-sink "$PULSE_SINK"
-          dbus-run-session -- xvfb-run -a bash scripts/check-playback --flatpak top.wenmou.giligili
+          xvfb-run -a bash scripts/linux/test-playback flatpak
 
       - *upload-installer
 
@@ -470,7 +464,7 @@ jobs:
     strategy: &appimage-systems
       fail-fast: false
       matrix:
-        system: ['ubuntu:22.04', 'debian:13-slim']
+        system: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:13-slim']
     container: ${{ matrix.system }}
     steps: &verify-appimage-steps
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -482,7 +476,7 @@ jobs:
         shell: bash
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libegl1 libgl1 libgbm1 libglib2.0-0 libfontconfig1 libx11-xcb1 libwayland-client0
+          apt-get install -y --no-install-recommends libvulkan1 libgbm1 libglib2.0-0 libfontconfig1 libx11-xcb1 libwayland-client0
           images=(package/*)
           test "${#images[@]}" -eq 1
           chmod +x "${images[0]}"
@@ -490,7 +484,7 @@ jobs:
           cd squashfs-root
           test -f usr/lib/libmpv.so.2
           LC_ALL=C ldd -r usr/bin/giligili usr/lib/*.so* > dependencies 2>&1 || { cat dependencies; exit 1; }
-          if grep -E 'not found|undefined symbol|wrong ELF class' dependencies; then exit 1; fi
+          if grep -E 'not found|undefined symbol|wrong ELF class|libpipewire|libpulse' dependencies; then exit 1; fi
           mkdir -p probe/usr/bin
           cp AppRun probe/
           ln -s /usr/bin/printenv probe/usr/bin/giligili
@@ -617,8 +611,8 @@ jobs:
             packages+=(
               libfontconfig-dev libglib2.0-dev libwayland-dev libx11-xcb-dev
               libxkbcommon-x11-dev libxpresent-dev libxrandr-dev libxss-dev
-              libegl1 libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
-              ffmpeg imagemagick pulseaudio pulseaudio-utils xauth xvfb
+              libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
+              ffmpeg imagemagick pipewire pipewire-bin wireplumber dbus-daemon xauth xvfb
             )
           fi
           sudo apt-get update -qq

@@ -21,7 +21,8 @@ fi
 
 if [[ $1 == --flatpak ]]; then
     unset WAYLAND_DISPLAY
-    set -- flatpak run --user --filesystem="$tmp/test.mp4:ro" "$2"
+    set -- flatpak run --user --filesystem="$tmp/test.mp4:ro" \
+        --filesystem="$XDG_RUNTIME_DIR/pipewire-0" --env="PIPEWIRE_RUNTIME_DIR=$XDG_RUNTIME_DIR" "$2"
 else
     export HOME="$tmp"
     unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
@@ -54,6 +55,6 @@ wait_for_color r b
 if [[ -n ${MPV_DIR:-} && $1 != flatpak ]]; then
     grep -F "$MPV_DIR/libmpv.so.2" "/proc/$client/maps" >"$results/libmpv.log"
 fi
-ffmpeg -nostdin -loglevel error -y -f pulse -i "$PULSE_SINK.monitor" -t 1 "$results/audio.wav"
+timeout -s INT 2 pw-record --target giligili_ci --properties='{"stream.capture.sink":true}' "$results/audio.wav" || [[ $? == 124 ]]
 check_audio
 wait_for_color b r

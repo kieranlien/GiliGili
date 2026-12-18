@@ -8,7 +8,7 @@ finish-args:
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
-  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
   - --device=dri
   - --filesystem=xdg-download
   - --filesystem=xdg-pictures
@@ -43,9 +43,9 @@ modules:
     build-options:
       build-args: [--share=network]
     build-commands:
-      - python3 -m pip install --no-index --no-deps --prefix=/app jinja2-*.whl
       - PATH="$PWD/bin:$PATH" CMAKE_BUILD_PARALLEL_LEVEL="$FLATPAK_BUILDER_N_JOBS" bash build-libmpv
       - install -Dm755 build/libmpv.so.2 /app/lib/libmpv.so.2
+      - install -Dm644 build/glslang.LICENSE /app/share/licenses/glslang/LICENSE
       - install -Dm644 build/libass.LICENSE /app/share/licenses/libass/LICENSE
       - cd work && cp --parents mpv/Copyright mpv/LICENSE.* ffmpeg/COPYING.* ffmpeg/LICENSE.md dav1d/COPYING libplacebo/LICENSE libdisplay-info/LICENSE /app/share/licenses/
     cleanup:
@@ -56,8 +56,14 @@ modules:
       - type: file
         path: ../fetch-source
       - type: file
-        url: https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl
-        sha256: 85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+        path: libmpv-vulkan.c
+        dest: linux
+      - type: file
+        path: libmpv-pipewire.patch
+        dest: linux
+      - type: file
+        path: libmpv-vulkan.patch
+        dest: linux
       - type: archive
         url: https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-x86_64.tar.gz
         sha256: 38861b171079e440b25ac86483284f690d0ee7921dba98b0c8fe04a9b0a11667

@@ -5,8 +5,9 @@ pkgdesc='A native Bilibili desktop client'
 arch=(x86_64)
 url='@homepage@'
 license=('MIT')
-depends=(fontconfig glib-networking glib2 glibc libcrypto.so libgcc libglvnd 'libmpv.so=2-64' libssl.so libxcb libxkbcommon libxkbcommon-x11 mesa mpv openssl wayland)
-makedepends=(git rust)
+depends=(fontconfig glib-networking glib2 glibc libcrypto.so libgcc alsa-lib libva libvdpau lcms2 zimg vulkan-icd-loader gnutls libxpresent libxss libxrandr harfbuzz fribidi libssl.so libxcb libxkbcommon libxkbcommon-x11 mesa openssl wayland)
+optdepends=('pipewire: Native PipeWire audio output')
+makedepends=(libpipewire git rust cmake ninja nasm patchelf python-pip vulkan-headers)
 options=(!debug !lto !strip)
 source=("$pkgname::git+@repository@.git#commit=@commit@")
 sha256sums=(SKIP)
@@ -19,12 +20,17 @@ prepare() {
 
 build() {
     cd "$srcdir/$pkgname"
+    cargo run --frozen -p xtask -- build-libmpv "$srcdir/mpv"
+    export MPV_DIR="$srcdir/mpv/build"
     @rife_key@cargo build --frozen --profile "$_cargo_profile" --package giligili --bin giligili
 }
 
 package() {
     cd "$srcdir/$pkgname"
     install -Dm755 "${CARGO_TARGET_DIR:-target}/$_cargo_profile/giligili" "$pkgdir/usr/bin/giligili"
+    install -Dm755 "$srcdir/mpv/build/libmpv.so.2" "$pkgdir/usr/lib/giligili/libmpv.so.2"
+    install -Dm644 "$srcdir/mpv/build/glslang.LICENSE" "$pkgdir/usr/share/licenses/$pkgname/glslang"
+    install -Dm644 "$srcdir/mpv/build/libass.LICENSE" "$pkgdir/usr/share/licenses/$pkgname/libass"
     install -Dm644 scripts/linux/giligili.desktop "$pkgdir/usr/share/applications/giligili.desktop"
     install -Dm644 logo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/giligili.svg"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

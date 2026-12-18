@@ -23,13 +23,15 @@ fi
 flatpak build --readonly --filesystem="$PWD:ro" --filesystem="$work/cargo" \
     --filesystem="$toolchain:ro" --env="PATH=$toolchain/bin:/usr/bin" \
     --filesystem="$cache/registry:ro" --filesystem="$cache/git:ro" --env="CARGO_HOME=$cache" \
-    --env="CARGO_TARGET_DIR=$work/cargo" "${args[@]}" "$work/build" \
+    --env=MPV_DIR=/app/lib --env="CARGO_TARGET_DIR=$work/cargo" "${args[@]}" "$work/build" \
     cargo build --frozen --profile dist --package giligili --bin giligili \
         --config 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib=["fontconfig"]'
 
 "${builder[@]}" --repo="$work/repo" "$work/build" "$manifest"
 flatpak build --runtime "$work/build" ldd -r /app/bin/giligili /app/lib/libmpv.so.2 > "$work/dependencies" 2>&1
-if grep -E 'not found|undefined symbol|libpipewire-|libjack\.so' "$work/dependencies"; then
+grep -Fq libasound.so.2 "$work/dependencies"
+flatpak build --runtime "$work/build" sh -c 'test -e /usr/lib/$(uname -m)-linux-gnu/libpipewire-0.3.so.0'
+if grep -E 'not found|undefined symbol|libGL|libEGL|libpipewire|libpulse|libjack\.so' "$work/dependencies"; then
     exit 1
 fi
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \

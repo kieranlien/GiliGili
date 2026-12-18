@@ -34,11 +34,7 @@ pub(super) const HOST: &[&str] = &[
     "libblkid",
     "libselinux",
     "libdrm",
-    "libEGL",
     "libgbm",
-    "libGL",
-    "libGLX",
-    "libGLdispatch",
     "libvulkan",
     "libwayland-client",
     "libX11",
@@ -61,7 +57,6 @@ const BUNDLE: &[&str] = &[
     "libva-x11",
     "libvdpau",
     "libasound",
-    "libpulse",
     "libasyncns",
     "libsndfile",
     "libFLAC",
@@ -91,6 +86,7 @@ const BUNDLE: &[&str] = &[
     "libpng16",
     "libbrotlicommon",
     "libbrotlidec",
+    "libbrotlienc",
     "libffi",
     "libcrypto",
     "libssl",
@@ -117,6 +113,12 @@ const BUNDLE: &[&str] = &[
 ];
 
 const FORBIDDEN: &[&str] = &[
+    "libGL",
+    "libEGL",
+    "libGLX",
+    "libGLdispatch",
+    "libGLESv2",
+    "libpipewire-0.3",
     "libjack",
     "libjacknet",
     "libjackserver",
@@ -138,11 +140,11 @@ fn policy(name: &str) -> Result<Policy> {
         .split_once(".so")
         .with_context(|| format!("Invalid library name {name}"))?;
     ensure!(version.is_empty() || version.starts_with('.'), "Invalid library name {name}");
-    if FORBIDDEN.contains(&stem) || stem == "libpipewire" || stem.starts_with("libpipewire-") {
+    if FORBIDDEN.contains(&stem) || stem == "libpulse" || stem.starts_with("libpulsecommon-") {
         Ok(Policy::Forbidden)
     } else if HOST.contains(&stem) {
         Ok(Policy::Host)
-    } else if BUNDLE.contains(&stem) || stem.starts_with("libpulsecommon-") {
+    } else if BUNDLE.contains(&stem) {
         Ok(Policy::Bundle)
     } else {
         bail!("Unclassified AppImage dependency {name}")
@@ -186,7 +188,7 @@ pub(super) fn verify(app: &Path, patchelf: &Path) -> Result<()> {
     for file in files {
         let needed = read(Command::new(patchelf).arg("--print-needed").arg(&file))?;
         if file == mpv {
-            for backend in ["libpulse.so.0", "libasound.so.2"] {
+            for backend in ["libasound.so.2", "libvulkan.so.1"] {
                 ensure!(needed.lines().any(|name| name == backend), "libmpv must link {backend}");
             }
         }
@@ -205,12 +207,7 @@ pub(super) fn verify(app: &Path, patchelf: &Path) -> Result<()> {
 
 #[test]
 fn classifies_sonames_without_confusing_related_libraries() {
-    for name in [
-        "libpulse.so.0",
-        "libpulsecommon-15.99.so",
-        "libasound.so.2",
-        "libxcb-xkb.so.1",
-    ] {
+    for name in ["libasound.so.2", "libxcb-xkb.so.1", "libbrotlienc.so.1"] {
         assert_eq!(policy(name).unwrap(), Policy::Bundle);
     }
     for name in [
@@ -219,7 +216,7 @@ fn classifies_sonames_without_confusing_related_libraries() {
         "libgmodule-2.0.so.0",
         "libgio-2.0.so.0",
         "libgthread-2.0.so.0",
-        "libGL.so.1",
+        "libvulkan.so.1",
         "libxcb.so.1",
         "libc.so.6",
         "ld-linux-aarch64.so.1",
@@ -229,7 +226,12 @@ fn classifies_sonames_without_confusing_related_libraries() {
     }
     for name in [
         "libpipewire-0.3.so.0",
+        "libpulse.so.0",
+        "libpulsecommon-15.99.so",
         "libjack.so.0",
+        "libGL.so.1",
+        "libEGL.so.1",
+        "libGLESv2.so.2",
         "libavcodec.so.62",
         "libass.so.9",
         "libplacebo.so.360",

@@ -53,7 +53,7 @@ jobs:
             libxrandr-dev libxss-dev
 
       - name: Clippy
-        run: cargo clippy --profile ci --locked --workspace --all-targets -- -D warnings
+        run: MPV_DIR=/usr/lib cargo clippy --profile ci --locked --workspace --all-targets -- -D warnings
 
   libmpv:
     uses: ./.github/workflows/linux-libmpv.yml
@@ -73,8 +73,8 @@ jobs:
       - name: Install playback dependencies
         run: |
           sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk \
-            ffmpeg imagemagick pulseaudio pulseaudio-utils xauth xvfb weston wayland-utils
+            libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk \
+            ffmpeg imagemagick pipewire pipewire-bin wireplumber dbus-daemon xauth xvfb weston wayland-utils
 
       - uses: ./.github/actions/use-linux-libmpv
         id: runtime

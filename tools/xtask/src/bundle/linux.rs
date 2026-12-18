@@ -110,9 +110,11 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
     let licenses = app.join("usr/share/licenses/iconoir");
     fs::create_dir_all(&licenses)?;
     fs::copy(root().join("crates/ui-kit/assets/iconoir/LICENSE"), licenses.join("LICENSE"))?;
-    let ass = app.join("usr/share/licenses/libass");
-    fs::create_dir_all(&ass)?;
-    fs::copy(library.with_file_name("libass.LICENSE"), ass.join("LICENSE"))?;
+    for name in ["libass", "glslang"] {
+        let directory = app.join("usr/share/licenses").join(name);
+        fs::create_dir_all(&directory)?;
+        fs::copy(library.with_file_name(format!("{name}.LICENSE")), directory.join("LICENSE"))?;
+    }
     let desktop = dir.join("giligili.desktop");
     let template = fs::read_to_string(scripts("linux").join("giligili.desktop"))?;
     fs::write(

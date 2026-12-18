@@ -11,10 +11,10 @@ runs:
     - shell: bash
       run: |
         sudo apt-get install -y --no-install-recommends \
-          libasound2t64 libpulse0 libva-drm2 libva-x11-2 libvdpau1 libzimg2 liblcms2-2 \
-          libxpresent1 libxss1 libxrandr2 libegl1 libgl1 libvulkan1 libfontconfig1 libharfbuzz0b libfribidi0
+          libasound2t64 libva-drm2 libva-x11-2 libvdpau1 libzimg2 liblcms2-2 \
+          libxpresent1 libxss1 libxrandr2 libvulkan1 libfontconfig1 libharfbuzz0b libfribidi0
         lib="$RUNNER_TEMP/mpv"
         LC_ALL=C ldd -r "$lib/libmpv.so.2" 2>&1 | tee "$RUNNER_TEMP/mpv-dependencies"
-        if grep -E 'not found|undefined symbol' "$RUNNER_TEMP/mpv-dependencies"; then exit 1; fi
+        if grep -E 'not found|undefined symbol|libGL|libEGL|libpipewire|libpulse' "$RUNNER_TEMP/mpv-dependencies"; then exit 1; fi
         echo "MPV_DIR=$lib" >> "$GITHUB_ENV"
         echo "LD_LIBRARY_PATH=$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
