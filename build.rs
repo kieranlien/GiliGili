@@ -27,8 +27,10 @@ fn main() -> Result<()> {
             write_macos_iconset(&out_dir, &load_logo()?)?;
         }
         Ok("windows") => {
-            if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
-                const STACK_RESERVE: u32 = 16 * 1024 * 1024;
+            const STACK_RESERVE: u32 = 16 * 1024 * 1024;
+            if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+                println!("cargo::rustc-link-arg-bin={BINARY_NAME}=/STACK:{STACK_RESERVE}");
+            } else {
                 println!("cargo::rustc-link-arg-bin={BINARY_NAME}=-Wl,--stack,{STACK_RESERVE}");
             }
             write_windows_resources(&out_dir, &load_logo()?, version)?;

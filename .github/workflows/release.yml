@@ -58,13 +58,13 @@ jobs:
 
       - &configure-rife
         name: Configure interpolation cache
-        if: runner.os != 'macOS'
+        if: runner.os != 'macOS' && runner.arch == 'X64'
         shell: bash
         run: echo "RIFE_ROOT=$RUNNER_TEMP/rife" >> "$GITHUB_ENV"
 
       - &sources-rife
         name: Cache RIFE sources
-        if: runner.os != 'macOS'
+        if: runner.os != 'macOS' && runner.arch == 'X64'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/rife-sources
@@ -73,7 +73,7 @@ jobs:
 
       - &cache-rife
         name: Cache unsigned interpolation component
-        if: runner.os != 'macOS'
+        if: runner.os != 'macOS' && runner.arch == 'X64'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           key: rife-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-rife', 'tools/interpolation/**') }}
@@ -82,7 +82,7 @@ jobs:
       - &sign-rife
         name: Build signed interpolation component
         id: interpolation
-        if: runner.os != 'macOS'
+        if: runner.os != 'macOS' && runner.arch == 'X64'
         shell: bash
         env:
           GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/rife-sources
@@ -90,7 +90,7 @@ jobs:
 
       - &upload-rife
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: runner.os != 'macOS'
+        if: runner.os != 'macOS' && runner.arch == 'X64'
         with:
           name: ${{ env.RIFE_PACKAGE }}
           path: ${{ env.RIFE_PACKAGE }}
@@ -306,11 +306,17 @@ jobs:
           - runner: windows-2025
             target: x86_64-pc-windows-gnu
             package: windows-x64.exe
+            msystem: MINGW64
+            msix: giligili-windows-x64.msix
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            package: windows-arm64.exe
+            msystem: CLANGARM64
     env:
       BUILD_SYSTEM: ${{ matrix.runner }}
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
-      WINDOWS_MSIX_NAME: giligili-windows-x64.msix
+      WINDOWS_MSIX_NAME: ${{ matrix.msix }}
       RELEASE_PROFILE: dist
 
     steps:
@@ -325,24 +331,30 @@ jobs:
         id: msys2
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
         with:
-          msystem: MINGW64
+          msystem: ${{ matrix.msystem }}
           update: true
-          install: >-
-            make diffutils tar xz curl
-            mingw-w64-x86_64-gcc mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-vulkan-headers
-            mingw-w64-x86_64-ninja mingw-w64-x86_64-nasm mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-python-pip mingw-w64-x86_64-python-jinja
-            mingw-w64-x86_64-libass mingw-w64-x86_64-lcms2 mingw-w64-x86_64-zimg
-            mingw-w64-x86_64-libiconv mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-shaderc mingw-w64-x86_64-spirv-cross
+          install: make diffutils tar xz curl
+
+      - name: Install Windows playback dependencies
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          packages=(vulkan-loader vulkan-headers ninja pkgconf python-pip python-jinja libass lcms2 zimg libiconv zlib shaderc spirv-cross)
+          if [[ $MSYSTEM == CLANGARM64 ]]; then
+            packages+=(clang llvm lld)
+          else
+            packages+=(gcc nasm)
+          fi
+          pacman -S --needed --noconfirm "${packages[@]/#/$MINGW_PACKAGE_PREFIX-}"
 
       - name: Configure MinGW
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+          MSYSTEM: ${{ matrix.msystem }}
         run: |
-          $mingwBin = Join-Path $env:MSYS2_LOCATION 'mingw64/bin'
+          $mingwBin = Join-Path $env:MSYS2_LOCATION "$env:MSYSTEM/bin"
           $mingwBin >> $env:GITHUB_PATH
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
           "MSYS2_LOCATION=$env:MSYS2_LOCATION" >> $env:GITHUB_ENV
@@ -382,12 +394,14 @@ jobs:
           if ($install.ExitCode -ne 0) {
             throw "Inno Setup installation exited with code $($install.ExitCode)."
           }
-          cargo run --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" "dist/$env:WINDOWS_MSIX_NAME"
+          $msix = @()
+          if ($env:WINDOWS_MSIX_NAME) { $msix += "dist/$env:WINDOWS_MSIX_NAME" }
+          cargo run --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
 
       - *upload-installer
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: runner.os == 'Windows'
+        if: matrix.msix != ''
         with:
           name: ${{ env.WINDOWS_MSIX_NAME }}
           path: dist/${{ env.WINDOWS_MSIX_NAME }}

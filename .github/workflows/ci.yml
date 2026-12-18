@@ -29,9 +29,10 @@ jobs:
 
       - &install-rust
         name: Install Rust toolchain
+        shell: bash
         run: |
           rustup toolchain install --profile minimal --no-self-update
-          echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -105,6 +106,20 @@ jobs:
           path: playback-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  windows-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - name: Select native ARM64 toolchain
+        run: rustup set default-host aarch64-pc-windows-msvc
+
+      - *install-rust
+      - *cache-rust
+
+      - name: Build desktop client and packaging tools
+        run: cargo build --profile ci --locked -p giligili -p xtask
 
   macos-arm64:
     runs-on: macos-15
