@@ -100,7 +100,7 @@ ui-messages = { path = "crates/ui-messages" }
 ui-search = { path = "crates/ui-search" }
 ui-settings = { path = "crates/ui-settings" }
 url = "2"
-video-frame = { package = "gpui_video_frame", git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
+video-frame = { package = "gpui_video_frame", git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
 uuid = { version = "1", features = ["v4"] }
 wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
@@ -168,19 +168,19 @@ tempfile.workspace = true
 [patch.crates-io]
 libmpv2-sys = { path = "vendor/libmpv2-sys" }
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
-gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui-macros = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_bench_metrics = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_http_client = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_platform = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_platform_linux = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_platform_windows = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_platform_macos = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_platform_web = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_refineable = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_shared_string = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_sum_tree = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-gpui_util = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
+gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui-macros = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_bench_metrics = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_http_client = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_platform = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_platform_linux = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_platform_windows = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_platform_macos = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_platform_web = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_refineable = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_shared_string = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_sum_tree = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
+gpui_util = { git = "https://github.com/mengdehong/gpui.git", rev = "8a2e285afaeb42ea6c512db0cfb7e5f498172fe0" }
 khronos-egl = { path = "vendor/khronos-egl" }
 png = { git = "https://github.com/image-rs/image-png.git", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
 
