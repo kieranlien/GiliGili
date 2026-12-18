@@ -90,13 +90,13 @@ struct State {
 }
 
 pub struct VideoInteraction {
-    pub duration: f64,
     pub actions: HoverActions,
     pub jump: JumpAction,
 }
 
 pub enum Timeline {
     Video {
+        duration: f64,
         picture: Size<Pixels>,
         seek_revision: u64,
         interaction: Option<VideoInteraction>,
@@ -229,12 +229,15 @@ impl Overlay {
         timeline: Timeline,
     ) -> impl IntoElement + use<> {
         let state = self.state.clone();
+        let duration = match &timeline {
+            Timeline::Video { duration, .. } => *duration,
+            Timeline::Live(_) => 0.,
+        };
         let callbacks = match &timeline {
             Timeline::Video { interaction, .. } => interaction.as_ref(),
             Timeline::Live(_) => None,
         };
         let interactive = callbacks.is_some();
-        let duration = callbacks.map_or(0., |callbacks| callbacks.duration);
         let jump = callbacks.map(|callbacks| callbacks.jump.clone());
         let controls =
             callbacks.map(|callbacks| hover::controls(self.state.clone(), callbacks.actions.clone()));
@@ -1449,6 +1452,7 @@ mod tests {
                         cues: self.cues.clone(),
                         style: Style { outline: color::STANDARD_OUTLINE, ..layout().style },
                         timeline: Timeline::Video {
+                            duration: 120.,
                             picture: size(px(500.), px(200.)),
                             seek_revision: 0,
                             interaction: None,

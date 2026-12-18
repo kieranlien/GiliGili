@@ -309,6 +309,7 @@ fn crowded_lanes_bound_outer_redraws_and_release_bitmaps_on_seek_and_clear() {
                         ..tests::layout().style
                     },
                     timeline: Timeline::Video {
+                        duration: 120.,
                         picture: size(px(784.), px(175.)),
                         seek_revision: self.revision,
                         mask: None,

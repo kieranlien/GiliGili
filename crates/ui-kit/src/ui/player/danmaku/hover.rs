@@ -383,11 +383,11 @@ mod tests {
                             ..tests::layout().style
                         },
                         timeline: Timeline::Video {
+                            duration: 120.,
                             picture: size(px(500.), px(200.)),
                             seek_revision: 0,
                             mask: None,
                             interaction: Some(VideoInteraction {
-                                duration: 120.,
                                 actions: Rc::new(|_, _| {
                                     Some(div().w(px(200.)).h(px(30.)).into_any_element())
                                 }),

@@ -789,10 +789,9 @@ impl DetailView {
         cx.notify();
     }
 
-    fn danmaku_interaction(owner: WeakEntity<Self>, duration: f64) -> VideoInteraction {
+    fn danmaku_interaction(owner: WeakEntity<Self>) -> VideoInteraction {
         let player = owner.clone();
         VideoInteraction {
-            duration,
             actions: Rc::new(move |id, cx| {
                 let owner = owner.upgrade()?;
                 Some(
@@ -847,10 +846,10 @@ impl DetailView {
                 cues: state.cues.clone(),
                 style: state.style(fullscreen),
                 timeline: Timeline::Video {
+                    duration: status.duration,
                     picture,
                     seek_revision: status.seek_revision,
-                    interaction: interaction
-                        .map(|owner| Self::danmaku_interaction(owner, status.duration)),
+                    interaction: interaction.map(|owner| Self::danmaku_interaction(owner)),
                     mask: state.avoid_subjects().then(|| VideoMask {
                         segments: state.mask.segments(),
                         rotation: self.video_options().rotation,
