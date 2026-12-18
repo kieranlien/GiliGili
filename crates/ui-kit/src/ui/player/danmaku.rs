@@ -19,9 +19,9 @@ use app_core::danmaku::{
     mask::{Coverage, Segment},
 };
 use gpui_kit::{
-    AnyElement, App, Bounds, ContentMask, Context, Entity, EntityId, Font, FontWeight, Hsla,
-    IntoElement, LineLayout, ObjectFit, RenderImage, ParentElement, Pixels, Point, Rgba, Size, Styled,
-    TextRun, View, Window, canvas, div, point, px, quad, rgb, size,
+    AnyElement, App, Bounds, Context, Entity, EntityId, Font, FontWeight, Hsla, IntoElement, LineLayout,
+    ObjectFit, RenderImage, ParentElement, Pixels, Point, Rgba, Size, Styled, TextRun, View, Window,
+    canvas, div, point, px, quad, rgb, size,
 };
 use media_core::danmaku::Clock;
 use smallvec::SmallVec;
@@ -279,13 +279,12 @@ impl Overlay {
                     }
 
                     let frame_time = window.frame_time();
-                    let (position, moving, mask, stabilize_scrolling, regular_size) = match timeline {
+                    let (position, moving, mask, stabilize_scrolling) = match timeline {
                         Timeline::Live(start) => (
                             frame_time.saturating_duration_since(start).as_secs_f64(),
                             true,
                             None,
                             false,
-                            bounds.size,
                         ),
                         Timeline::Video { picture, seek_revision, ref mask, .. } => {
                             if *current_revision != seek_revision {
@@ -298,17 +297,13 @@ impl Overlay {
                                 return false;
                             };
                             let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds, picture));
-                            let regular_size = size(
-                                picture.width.min(bounds.size.width),
-                                picture.height.min(bounds.size.height),
-                            );
-                            (position, moving, mask, true, regular_size)
+                            (position, moving, mask, true)
                         }
                     };
 
                     let scale = window.scale_factor();
                     if layout.as_ref().is_none_or(|layout| {
-                        layout.size != regular_size
+                        layout.size != bounds.size
                             || layout.scale != scale
                             || Style { opacity: style.opacity, ..layout.style } != style
                             || layout.font != font
@@ -317,7 +312,7 @@ impl Overlay {
                         *layout = Some(Layout::new(
                             cues.clone(),
                             style,
-                            regular_size,
+                            bounds.size,
                             font.clone(),
                             duration,
                             scale,
@@ -652,7 +647,6 @@ impl Layout {
         stabilize_scrolling: bool,
     ) -> impl Iterator<Item = DrawCue<'_>> {
         let position = self.position;
-        let regular_viewport = Bounds::centered_at(viewport.center(), self.size);
         let regular = self.active.iter().filter_map(move |item| {
             let motion = &item.motion;
             let visible = position >= motion.start && position < motion.expires();
@@ -662,11 +656,10 @@ impl Layout {
             Some(DrawCue {
                 id: item.id.filter(|_| visible),
                 placement: Placement {
-                    origin: regular_viewport.origin + point(px(motion.x(position) as f32), px(motion.y)),
+                    origin: viewport.origin + point(px(motion.x(position) as f32), px(motion.y)),
                     opacity: if visible { 1. } else { 0. },
                 },
                 text: DrawText::Regular {
-                    viewport: regular_viewport,
                     text: &item.text,
                     stable_glyphs: stabilize_scrolling && motion.velocity != 0.,
                 },
@@ -792,17 +785,13 @@ struct DrawCue<'a> {
 }
 
 enum DrawText<'a> {
-    Regular {
-        viewport: Bounds<Pixels>,
-        text: &'a Text,
-        stable_glyphs: bool,
-    },
+    Regular { text: &'a Text, stable_glyphs: bool },
     Advanced(&'a AdvancedText),
 }
 
 impl DrawCue<'_> {
     fn near_pointer(&self, window: &Window) -> bool {
-        let DrawText::Regular { text, stable_glyphs: true, .. } = self.text else {
+        let DrawText::Regular { text, stable_glyphs: true } = self.text else {
             return true;
         };
         text.bounds(self.placement.origin)
@@ -820,7 +809,7 @@ impl DrawCue<'_> {
     ) {
         let Placement { origin, opacity } = self.placement;
         let text_bounds = match self.text {
-            DrawText::Regular { viewport, text, .. } => {
+            DrawText::Regular { text, .. } => {
                 if opacity <= 0.
                     || origin.x >= viewport.right()
                     || origin.x + text.width <= viewport.left()
@@ -848,11 +837,8 @@ impl DrawCue<'_> {
             return;
         }
         let mut paint = |window: &mut Window| match self.text {
-            DrawText::Regular { viewport: bounds, text, stable_glyphs } => {
-                window.with_content_mask(
-                    (bounds != viewport).then_some(ContentMask { bounds }),
-                    |window| text.paint(origin, opacity, stable_glyphs, window),
-                );
+            DrawText::Regular { text, stable_glyphs } => {
+                text.paint(origin, opacity, stable_glyphs, window)
             }
             DrawText::Advanced(text) => text.paint(origin, opacity, window, cx),
         };
@@ -1453,7 +1439,7 @@ mod tests {
                         style: Style { outline: color::STANDARD_OUTLINE, ..layout().style },
                         timeline: Timeline::Video {
                             duration: 120.,
-                            picture: size(px(500.), px(200.)),
+                            picture: size(px(608.), px(1080.)),
                             seek_revision: 0,
                             interaction: None,
                             mask: None,
@@ -1488,9 +1474,12 @@ mod tests {
             let player = player.read(cx);
             (player.overlay.clone(), player.renders)
         });
-        let line = cx.update(|_, cx| {
+        let line = cx.update(|window, cx| {
             let state = overlay.read(cx).state.borrow();
-            let part = &state.layout.as_ref().unwrap().active[0].text.parts[0];
+            let layout = state.layout.as_ref().unwrap();
+            assert_eq!(layout.size, window.viewport_size());
+            assert_eq!(layout.active[0].motion.x(0.), f64::from(window.viewport_size().width));
+            let part = &layout.active[0].text.parts[0];
             assert_eq!(part.gradient_width, Some(part.line.width));
             part.line.clone()
         });
@@ -1671,7 +1660,7 @@ mod tests {
         layout.advanced.push(advanced_entry(advanced));
         let stage = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(400.)));
         let positions: Vec<_> = layout.draw_cues(stage, true).map(|cue| cue.placement.origin).collect();
-        assert_eq!(positions, [point(px(210.), px(120.)), point(px(228.75), px(20.))]);
+        assert_eq!(positions, [point(px(210.), px(20.)), point(px(228.75), px(20.))]);
         let viewport = Bounds::new(Point::default(), layout.size);
         layout.advance(6., fixed);
         assert_eq!(layout.draw_cues(viewport, true).count(), 2);
