@@ -205,6 +205,9 @@ jobs:
     needs: publish
     if: needs.publish.outputs.flatpak == 'true'
     uses: ./.github/workflows/flatpak.yml
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
   submit_store:
     name: Dispatch Microsoft Store submission
