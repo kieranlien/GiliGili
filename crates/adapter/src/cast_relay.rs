@@ -13,19 +13,13 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Frame, Incoming},
     header::{self, HeaderValue},
-    server::conn::http1,
-    service::service_fn,
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
 use media_core::source::Media;
-use reqwest::{Client, redirect::Policy};
-use tokio::{runtime, task::JoinSet, time::timeout};
+use reqwest::Client;
+use tokio::{runtime, time::timeout};
 use url::Url;
 
-use crate::{
-    bilibili::USER_AGENT,
-    media_http::{is_identity, is_redirect, media_url, redirect_url},
-};
+use crate::media_http::{is_identity, is_redirect, media_url, redirect_url, serve};
 
 pub(crate) const CONTENT_FEATURES: &str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0";
 pub(crate) const MIME_TYPE: &str = "video/mp4";
@@ -41,19 +35,7 @@ pub(crate) struct Relay {
 }
 
 pub(crate) fn cdn_client() -> Result<Client, String> {
-    let builder = Client::builder()
-        .tls_backend_native()
-        .http1_only()
-        .https_only(true)
-        .user_agent(USER_AGENT)
-        .no_proxy()
-        .no_gzip()
-        .redirect(Policy::none())
-        .referer(false)
-        .retry(reqwest::retry::never())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .pool_idle_timeout(Duration::from_secs(15))
-        .pool_max_idle_per_host(3);
+    let builder = crate::media_http::cdn_client(CONNECT_TIMEOUT).http1_only();
     builder.build().map_err(|_| "无法初始化投屏媒体客户端。".into())
 }
 
@@ -83,13 +65,16 @@ impl Relay {
             let _runtime = runtime.enter();
             tokio::net::TcpListener::from_std(listener).map_err(|_| "无法启动投屏服务。")?
         };
-        let path = format!("/{}.mp4", uuid::Uuid::new_v4().simple());
+        let path: Arc<str> = format!("/{}.mp4", uuid::Uuid::new_v4().simple()).into();
+        let upstream = Arc::new(upstream);
         let uri = format!("http://{address}{path}");
         let (close, closed) = async_channel::bounded(1);
         thread::Builder::new()
             .name("giligili-cast-relay".into())
             .spawn(move || {
-                runtime.block_on(serve(listener, renderer, path.into(), upstream.into(), closed));
+                runtime.block_on(serve(listener, renderer, closed, move |request| {
+                    respond(request, path.clone(), upstream.clone())
+                }));
                 runtime.shutdown_background();
             })
             .map_err(|_| "无法启动投屏服务。")?;
@@ -102,40 +87,6 @@ impl Relay {
 
     pub(crate) fn close(&self) -> bool {
         self.close.close()
-    }
-}
-
-async fn serve(
-    listener: tokio::net::TcpListener,
-    renderer: IpAddr,
-    path: Arc<str>,
-    upstream: Arc<Upstream>,
-    closed: async_channel::Receiver<()>,
-) {
-    let mut connections = JoinSet::new();
-    loop {
-        tokio::select! {
-            biased;
-            _ = closed.recv() => return,
-            _ = connections.join_next(), if !connections.is_empty() => {},
-            incoming = listener.accept(), if connections.len() < 8 => {
-                let Ok((connection, peer)) = incoming else { return; };
-                if peer.ip() == renderer {
-                    let path = path.clone();
-                    let upstream = upstream.clone();
-                    connections.spawn(async move {
-                        let _ = http1::Builder::new()
-                            .keep_alive(false)
-                            .timer(TokioTimer::new())
-                            .header_read_timeout(Duration::from_secs(5))
-                            .serve_connection(TokioIo::new(connection), service_fn(move |request| {
-                                respond(request, path.clone(), upstream.clone())
-                            }))
-                            .await;
-                    });
-                }
-            }
-        }
     }
 }
 

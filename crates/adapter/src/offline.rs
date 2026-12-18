@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use app_core::offline::{MediaContent, MediaResponse, MediaTransport};
-use http::{HeaderValue, StatusCode, header};
+use http::{StatusCode, header};
 use reqwest::{
     blocking::{Client, Response},
     redirect::Policy,
@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::{
     bilibili::USER_AGENT,
-    media_http::{is_identity, is_redirect, media_url, redirect_url},
+    media_http::{parse_range, is_identity, is_redirect, media_url, redirect_url},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -103,13 +103,6 @@ impl MediaTransport for Transport {
             .map(str::to_owned);
         Ok(MediaResponse { content, etag, body: Box::new(response) })
     }
-}
-
-fn parse_range(value: &HeaderValue) -> Option<MediaContent> {
-    let (range, total) = value.to_str().ok()?.strip_prefix("bytes ")?.split_once('/')?;
-    let (start, end) = range.split_once('-')?;
-    let (start, end, total) = (start.parse().ok()?, end.parse().ok()?, total.parse().ok()?);
-    (start <= end && end < total).then_some(MediaContent::Partial { start, end, total })
 }
 
 #[cfg(test)]
