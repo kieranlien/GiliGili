@@ -7,9 +7,9 @@ use std::time::Instant;
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DispatchPhase, DisplayId, Div, Entity, FocusHandle, Global,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Size, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Size, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions,
     base::{
         motion::{Presence, Transition},
         slider::{SliderEvent, SliderState, SliderValue},
@@ -1307,6 +1307,30 @@ impl<T: PipSource> MiniPlayer<T> {
     }
 }
 
+fn track_picture_hover(
+    window: &mut Window,
+    rect: Bounds<Pixels>,
+    update: impl Fn(bool, &mut App) + Clone + 'static,
+) {
+    let moved = update.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            moved(rect.contains(&event.position), cx);
+        }
+    });
+    let pressed = update.clone();
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            pressed(rect.contains(&event.position), cx);
+        }
+    });
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            update(false, cx);
+        }
+    });
+}
+
 impl<T: PipSource> Render for MiniPlayer<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
@@ -1394,7 +1418,8 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         }
         let show_tools = self.hovered
             || self.scrubbing && !self.locked
-            || window.is_window_active() && (self.keyboard_reveal || descendant_focused);
+            || window.is_window_active()
+                && (self.keyboard_reveal || window.last_input_was_keyboard() && descendant_focused);
         let presence = Presence::new("pip-tools", show_tools)
             .transition(Transition::new(if show_tools {
                 Duration::ZERO
@@ -1422,6 +1447,18 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         let input = canvas(
             |_, _, _| (),
             move |_, (), window, _| {
+                let picture = view.clone();
+                track_picture_hover(window, rect, move |hovered, cx| {
+                    let _ = picture.update(cx, |view, cx| {
+                        if view.hovered != hovered {
+                            view.hovered = hovered;
+                            if !hovered {
+                                view.timeline_hovered = false;
+                            }
+                            cx.notify();
+                        }
+                    });
+                });
                 let moving = view.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
@@ -1439,15 +1476,6 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         .size_full();
         let canvas = picture_canvas
             .id("pip-canvas")
-            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                if view.hovered != *hovered {
-                    view.hovered = *hovered;
-                    if !*hovered {
-                        view.timeline_hovered = false;
-                    }
-                    cx.notify();
-                }
-            }))
             .on_scroll(cx.listener(move |view, event, _, cx| {
                 if !view.locked
                     && let Some(ScrollAction::Volume(delta)) = ScrollAction::from_event(event, available)
@@ -1498,5 +1526,67 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             .child(canvas)
             .child(input);
         ui::theme::PlayerTheme::scope(content, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, TestDispatcher, point};
+
+    struct Picture {
+        hovered: bool,
+        clicked: bool,
+    }
+
+    impl Render for Picture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let picture = cx.weak_entity();
+            div()
+                .size_full()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            track_picture_hover(window, bounds, move |hovered, cx| {
+                                let _ = picture.update(cx, |view, cx| {
+                                    view.hovered = hovered;
+                                    cx.notify();
+                                });
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    gpui_kit::component::button::Button::new("pip-play")
+                        .on_click(cx.listener(|view, _, _, _| view.clicked = true))
+                        .w(px(40.))
+                        .h(px(40.)),
+                )
+        }
+    }
+
+    #[test]
+    fn pip_exit_survives_redraw_after_button_click() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| gpui_kit::init(cx));
+        let (picture, cx) = app.add_window_view(|_, _| Picture { hovered: false, clicked: false });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let inside = point(px(10.), px(10.));
+        cx.simulate_mouse_move(inside, None, Default::default());
+        cx.simulate_click(inside, Default::default());
+        assert!(cx.update(|_, cx| picture.read(cx).hovered));
+        assert!(cx.update(|_, cx| picture.read(cx).clicked));
+        cx.simulate_event(MouseExitEvent {
+            position: point(px(-1.), px(10.)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!cx.update(|_, cx| picture.read(cx).hovered));
+        cx.simulate_mouse_move(inside, None, Default::default());
+        assert!(cx.update(|_, cx| picture.read(cx).hovered));
     }
 }
