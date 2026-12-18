@@ -2771,14 +2771,15 @@ impl DetailView {
             .id(("player-surface", usize::from(fullscreen)))
             .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
-                view.overlay.stage_hovered = *hovered;
-                view.refresh_controls(window, cx);
+                if *hovered {
+                    view.show_controls(window, cx);
+                } else {
+                    view.refresh_controls(window, cx);
+                }
             }))
             .on_mouse_move(cx.listener(|view, event, window, cx| {
                 view.move_subtitle(event, cx);
-                if view.is_player_fullscreen(window) {
-                    view.show_controls(window, cx);
-                }
+                view.show_controls(window, cx);
             }))
             .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, window, cx| {
                 if event.button == MouseButton::Left && view.subtitles.dragging() {

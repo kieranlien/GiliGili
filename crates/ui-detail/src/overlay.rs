@@ -144,7 +144,6 @@ impl ExpandedLayout {
 pub(super) struct VodOverlay {
     visibility: Visibility,
     wake: Option<Task<()>>,
-    pub(super) stage_hovered: bool,
     strip_hovered: bool,
 }
 
@@ -243,8 +242,7 @@ impl DetailView {
                 if status.phase == Phase::Playing
         );
         let fullscreen = self.is_player_fullscreen(window);
-        let hovered = window.is_window_active()
-            && (self.overlay.strip_hovered || !fullscreen && self.overlay.stage_hovered);
+        let hovered = window.is_window_active() && self.overlay.strip_hovered;
         let held = !playing
             || self.media.audio_only
             || hovered

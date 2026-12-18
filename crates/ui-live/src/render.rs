@@ -292,7 +292,6 @@ impl LiveView {
             .focus_visible(|stage| stage.border_1().border_color(rgb(self.palette.accent)))
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
-                view.overlay.stage_hovered = *hovered;
                 if *hovered {
                     view.show_controls(window, cx);
                 } else {
@@ -300,9 +299,7 @@ impl LiveView {
                 }
             }))
             .on_mouse_move(cx.listener(|view, _, window, cx| {
-                if view.expanded(window) || !view.controls_shown(window) {
-                    view.show_controls(window, cx);
-                }
+                view.show_controls(window, cx);
             }))
             .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
                 if !view.audio_only

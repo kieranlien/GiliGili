@@ -103,7 +103,6 @@ impl RoomStatus {
 pub(super) struct ControlsOverlay {
     visibility: Visibility,
     wake: Option<Task<()>>,
-    pub(super) stage_hovered: bool,
     pub(super) strip_hovered: bool,
     header_hovered: bool,
 }
@@ -399,10 +398,7 @@ impl LiveView {
         }
         let playback = self.active().map(|active| (&active.status.phase, active.paused));
         let held = stream_holds_controls(self.audio_only, playback)
-            || window.is_window_active()
-                && (self.overlay.strip_hovered
-                    || self.overlay.header_hovered
-                    || !self.expanded(window) && self.overlay.stage_hovered)
+            || window.is_window_active() && (self.overlay.strip_hovered || self.overlay.header_hovered)
             || self.control_menu.active().is_some()
             || self.editing_player_chat(window, cx)
             || self.controls_focus.contains_focused(window, cx)
