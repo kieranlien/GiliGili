@@ -31,10 +31,12 @@ case $(uname -s) in
         library=lib/libmpv.2.dylib
         ;;
     Linux)
+        gl=disabled
+        placebo+=(-Dvulkan=enabled -Dvk-proc-addr=enabled -Dglslang=enabled -Dprefer_static=true -Dvulkan-sdk="$prefix")
         ffmpeg=(--enable-gnutls --enable-vaapi --enable-vdpau --enable-filter=scale_vaapi)
-        mpv=(-Dgpl=true -Ddrm=enabled -Dx11=enabled -Dgl-x11=enabled -Degl=enabled
+        mpv=(-Dgpl=true -Ddrm=enabled -Dx11=enabled -Dvulkan=enabled
             -Dvdpau=enabled -Dvaapi=enabled
-            -Dvaapi-drm=enabled -Dvaapi-x11=enabled -Dalsa=enabled -Dpulse=enabled -Dpipewire=disabled -Djack=disabled)
+            -Dvaapi-drm=enabled -Dvaapi-x11=enabled -Dalsa=enabled -Dpulse=disabled -Dpipewire=enabled -Djack=disabled)
         library=lib/libmpv.so.2
         ;;
     MINGW*)
@@ -52,9 +54,18 @@ if [[ $OSTYPE != darwin* ]]; then
     meson_wheel="meson-$meson_version-py3-none-any.whl"
     glad_wheel="glad2-$glad_version-py3-none-any.whl"
     fetch_file "$meson_wheel" "https://files.pythonhosted.org/packages/08/84/1ae2022a3562ac011c80c090e387a07e189d077b01fe58a266759b8fc2ff/$meson_wheel" 9774eb62bbf2cb8043aa3feb771c09b510d112c0c382221e29aea7453ecce753
-    fetch_file "$glad_wheel" "https://files.pythonhosted.org/packages/5b/a1/17b55d9c36f05bfa9225f5f1d75c1abd4e0fa992110a5d5e6545df96ea4f/$glad_wheel" cfe84018233043554710aa747d0bf4be55015154f8bcd451765d1984bcc9d70b
+    if [[ $gl == enabled ]]; then
+        fetch_file "$glad_wheel" "https://files.pythonhosted.org/packages/5b/a1/17b55d9c36f05bfa9225f5f1d75c1abd4e0fa992110a5d5e6545df96ea4f/$glad_wheel" cfe84018233043554710aa747d0bf4be55015154f8bcd451765d1984bcc9d70b
+    else
+        glad_wheel=
+    fi
     ffmpeg+=(--enable-ffnvcodec --enable-nvdec)
-    mpv+=(-Dcuda-hwaccel=enabled -Dcuda-interop=enabled)
+    mpv+=(-Dcuda-hwaccel=enabled)
+    if [[ $OSTYPE == linux* ]]; then
+        mpv+=(-Dcuda-interop=disabled)
+    else
+        mpv+=(-Dcuda-interop=enabled)
+    fi
 fi
 fetch dav1d https://codeload.github.com/videolan/dav1d/tar.gz/refs/tags/1.5.3 cbe212b02faf8c6eed5b6d55ef8a6e363aaab83f15112e960701a9c3df813686
 fetch ffmpeg https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
@@ -65,6 +76,11 @@ else
     fetch nv-codec-headers https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.2.72.0 dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563
 fi
 if [[ $OSTYPE == linux* ]]; then
+    fetch jinja2 https://files.pythonhosted.org/packages/source/j/jinja2/jinja2-3.1.6.tar.gz 0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d
+    fetch markupsafe https://files.pythonhosted.org/packages/source/m/markupsafe/markupsafe-3.0.3.tar.gz 722695808f4b6457b320fdc131280796bdceb04ab50fe1795cd540799ebe1698
+    export PYTHONPATH="$PWD/jinja2/src:$PWD/markupsafe/src${PYTHONPATH:+:$PYTHONPATH}"
+    fetch glslang https://codeload.github.com/KhronosGroup/glslang/tar.gz/refs/tags/15.4.0 b16c78e7604b9be9f546ee35ad8b6db6f39bbbbfb19e8d038b6fe2ea5bba4ff4
+    fetch libplacebo/3rdparty/Vulkan-Headers https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.321 7c1874f9186d9e7d5245e279cdccaa77a66ed8f52871b428630aeb771dc7623c
     fetch libdrm https://dri.freedesktop.org/libdrm/libdrm-2.4.120.tar.xz 3bf55363f76c7250946441ab51d3a6cc0ae518055c0ff017324ab76cdefb327a
     fetch libdisplay-info https://deb.debian.org/debian/pool/main/libd/libdisplay-info/libdisplay-info_0.2.0.orig.tar.bz2 f6cf2ddbba3753ae38de5113d1fcb8fab977dfaf5fb07b38cd68d8482765e208
     fetch libass https://codeload.github.com/libass/libass/tar.gz/refs/tags/0.17.4 c287d180d93dc9c9021872574b618ac49027e84cc90e1289318b1ee68bb42251
@@ -86,7 +102,7 @@ if [[ ${fetch_only:-} == 1 ]]; then
     exit 0
 fi
 if [[ $OSTYPE != darwin* ]]; then
-    python3 -m pip install --no-index --target "$PWD/python" --no-deps "$meson_wheel" "$glad_wheel"
+    python3 -m pip install --no-index --target "$PWD/python" --no-deps "$meson_wheel" ${glad_wheel:+"$glad_wheel"}
     export PYTHONPATH="$PWD/python${PYTHONPATH:+:$PYTHONPATH}"
     meson=(python3 -m mesonbuild.mesonmain)
 fi
@@ -134,9 +150,31 @@ build dav1d --default-library=static -Denable_tools=false -Denable_tests=false
     make -j"$jobs" install
 )
 
+if [[ $OSTYPE == linux* ]]; then
+    cmake -S glslang -B glslang-build -G Ninja -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DENABLE_OPT=OFF -DENABLE_GLSLANG_BINARIES=OFF -DENABLE_HLSL=OFF -DGLSLANG_TESTS=OFF
+    cmake --build glslang-build --parallel "$jobs" --target install
+    export CFLAGS="${CFLAGS:-} -I$prefix/include" CXXFLAGS="${CXXFLAGS:-} -I$prefix/include"
+    export LDFLAGS="${LDFLAGS:-} -L$prefix/lib"
+    sed -i -e "s/'glslang-default-resource-limits', required: false/'glslang-default-resource-limits', dirs: get_option('vulkan-sdk') \/ 'lib', required: true/" \
+        -e "s/'glslang', required: required/'glslang', dirs: vulkan_lib_dirs, required: required/" libplacebo/src/glsl/meson.build
+    cp glslang/LICENSE.txt ../build/glslang.LICENSE
+fi
 build libplacebo --default-library=static -Ddemos=false -Dopengl="$gl" "${placebo[@]}"
 sed -i.bak "/^Libs:/s/$/ -l$cxx/" deps/lib/pkgconfig/libplacebo.pc
 if [[ $OSTYPE == linux* ]]; then
+    cp -r libplacebo/3rdparty/Vulkan-Headers/include/* "$prefix/include/"
+    cat > "$prefix/lib/pkgconfig/vulkan.pc" <<EOF
+Name: Vulkan
+Description: Vulkan loader and pinned headers
+Version: 1.4.321
+Cflags: -I$prefix/include
+Libs: -lvulkan
+EOF
+    cp "$scripts/linux/libmpv-vulkan.c" mpv/video/out/vulkan/libmpv.c
+    git -C mpv apply "$scripts/linux/libmpv-vulkan.patch"
+    git -C mpv apply "$scripts/linux/libmpv-pipewire.patch"
     build libdrm --default-library=static -Dtests=false
     build libdisplay-info --default-library=static
     build libass --default-library=static -Dfontconfig=enabled -Dasm=enabled

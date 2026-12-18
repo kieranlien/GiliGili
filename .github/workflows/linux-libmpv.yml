@@ -30,7 +30,7 @@ jobs:
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2-dev libfribidi-dev libharfbuzz-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
-            libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
+            libpipewire-0.3-dev libva-dev libvdpau-dev libvulkan-dev
 
       - name: Install rustup
         shell: bash
@@ -60,5 +60,6 @@ jobs:
           path: |
             ${{ env.MPV_DIR }}/libmpv.so.2
             ${{ env.MPV_DIR }}/libass.LICENSE
+            ${{ env.MPV_DIR }}/glslang.LICENSE
           if-no-files-found: error
           retention-days: 1

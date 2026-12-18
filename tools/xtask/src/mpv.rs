@@ -11,6 +11,11 @@ use crate::process::{execute, read};
 
 pub const PATCH: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/macos/libmpv-videotoolbox.patch");
+pub const LINUX_SOURCES: [&str; 3] = [
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/linux/libmpv-vulkan.c"),
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/linux/libmpv-pipewire.patch"),
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/linux/libmpv-vulkan.patch"),
+];
 pub const LIBRARY: &str = if cfg!(windows) {
     "libmpv-2.dll"
 } else if cfg!(target_os = "linux") {
@@ -21,6 +26,26 @@ pub const LIBRARY: &str = if cfg!(windows) {
 pub const BUILD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/build-libmpv");
 
 pub fn verify_mpv(path: &Path) -> Result<()> {
+    if cfg!(target_os = "linux") {
+        let deps = read(Command::new("readelf").arg("-d").arg(path))?;
+        ensure!(
+            !deps.contains("[libpipewire")
+                && deps.contains("[libasound.so.2]")
+                && !deps.contains("[libpulse")
+                && deps.contains("[libvulkan.so.1]")
+                && !deps.contains("[libGL")
+                && !deps.contains("[libEGL"),
+            "Expected Vulkan and ALSA without mandatory PipeWire, OpenGL or PulseAudio"
+        );
+        let bytes = fs::read(path)?;
+        for marker in ["giligili-vulkan-v2", "libpipewire-0.3.so.0"] {
+            ensure!(
+                bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                "Missing libmpv backend {marker}"
+            );
+        }
+        return Ok(());
+    }
     let arch = match env::consts::ARCH {
         "aarch64" => "arm64",
         other => other,
@@ -72,6 +97,8 @@ fn verify_output(library: &Path) -> Result<()> {
     if cfg!(target_os = "macos") {
         verify_mpv(library)?;
     } else if cfg!(target_os = "linux") {
+        verify_mpv(library)?;
+        ensure!(library.with_file_name("glslang.LICENSE").is_file(), "Missing glslang license");
         ensure!(library.with_file_name("libass.LICENSE").is_file(), "Missing libass license");
     }
     Ok(())
@@ -101,6 +128,10 @@ pub fn cached_library() -> Result<PathBuf> {
     digest.update(fs::read(BUILD)?);
     if cfg!(target_os = "macos") {
         digest.update(fs::read(PATCH)?);
+    } else if cfg!(target_os = "linux") {
+        for source in LINUX_SOURCES {
+            digest.update(fs::read(source)?);
+        }
     }
     let key = format!("{}-{}-{:x}", env::consts::OS, env::consts::ARCH, digest.finalize());
     let parent = root.join("GiliGili/libmpv");

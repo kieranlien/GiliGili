@@ -275,6 +275,25 @@ fn audio() -> tempfile::NamedTempFile {
     audio
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires isolated PipeWire and ALSA configuration"]
+fn unavailable_pipewire_selects_alsa() {
+    let file = audio();
+    let (mpv, configured) = initialize_mpv(|init| {
+        init.set_option("config", "no")?;
+        init.set_option("pause", true)
+    })
+    .unwrap();
+    configured.unwrap();
+    mpv.command("loadfile", &[file.path().to_str().unwrap()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(mpv.get_property::<String>("current-ao").unwrap(), "alsa");
+}
+
 #[test]
 fn backup_audio_wakes_the_worker_and_finishes_with_configured_output() {
     let video = video();

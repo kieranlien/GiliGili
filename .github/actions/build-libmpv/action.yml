@@ -8,7 +8,7 @@ runs:
       shell: bash
       run: |
         case "$RUNNER_OS" in
-          Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
+          Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpipewire-0.3) ;;
           macOS) packages=(libass gnutls libcurl) ;;
           Windows) packages=(libass shaderc spirv-cross-c-shared) ;;
         esac
@@ -33,7 +33,7 @@ runs:
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
         path: ${{ steps.playback-deps.outputs.root }}/build
-        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs') }}
+        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'scripts/linux/libmpv-*', 'tools/xtask/src/mpv.rs') }}
 
     - name: Build playback libraries
       if: steps.playback-cache.outputs.cache-hit != 'true'

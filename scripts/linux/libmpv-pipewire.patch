@@ -1,0 +1,278 @@
+--- a/meson.build
++++ b/meson.build
+@@ -934,10 +934,10 @@
+     sources += files('audio/out/ao_oss.c')
+ endif
+ 
+-pipewire = dependency('libpipewire-0.3', version: '>= 0.3.57', required: get_option('pipewire'))
++pipewire = dependency('libpipewire-0.3', version: '>= 0.3.48', required: get_option('pipewire'))
+ features += {'pipewire': pipewire.found()}
+ if features['pipewire']
+-    dependencies += pipewire
++    dependencies += pipewire.partial_dependency(compile_args: true, includes: true)
+     sources += files('audio/out/ao_pipewire.c')
+ endif
+ 
+--- a/audio/out/ao_pipewire.c
++++ b/audio/out/ao_pipewire.c
+@@ -33,6 +33,7 @@
+ #include <spa/param/audio/format-utils.h>
+ #include <spa/param/props.h>
+ #include <spa/utils/result.h>
++#include <spa/node/io.h>
+ #include <math.h>
+ 
+ #include "common/common.h"
+@@ -44,14 +45,122 @@
+ #include "internal.h"
+ #include "osdep/timer.h"
+ 
+-#if !PW_CHECK_VERSION(1, 0, 4)
+-static uint64_t pw_stream_get_nsec(struct pw_stream *stream)
++#include <dlfcn.h>
++#include <pthread.h>
++
++#if PW_CHECK_VERSION(0, 3, 50)
++#define PW_TIME_SYMBOL(X) X(pw_stream_get_time_n)
++#else
++#define PW_TIME_SYMBOL(X) X(pw_stream_get_time)
++#endif
++
++#define PW_SYMBOLS(X) \
++    X(pw_context_connect) \
++    X(pw_context_destroy) \
++    X(pw_context_new) \
++    X(pw_core_get_context) \
++    X(pw_deinit) \
++    X(pw_get_library_version) \
++    X(pw_init) \
++    X(pw_properties_free) \
++    X(pw_properties_new) \
++    X(pw_properties_set) \
++    X(pw_properties_setf) \
++    X(pw_proxy_destroy) \
++    X(pw_stream_add_listener) \
++    X(pw_stream_connect) \
++    X(pw_stream_dequeue_buffer) \
++    X(pw_stream_destroy) \
++    X(pw_stream_flush) \
++    X(pw_stream_new) \
++    X(pw_stream_queue_buffer) \
++    X(pw_stream_set_active) \
++    X(pw_stream_set_control) \
++    X(pw_stream_state_as_string) \
++    X(pw_stream_update_params) \
++    X(pw_stream_update_properties) \
++    X(pw_thread_loop_destroy) \
++    X(pw_thread_loop_get_loop) \
++    X(pw_thread_loop_get_time) \
++    X(pw_thread_loop_lock) \
++    X(pw_thread_loop_new) \
++    X(pw_thread_loop_signal) \
++    X(pw_thread_loop_start) \
++    X(pw_thread_loop_stop) \
++    X(pw_thread_loop_timed_wait_full) \
++    X(pw_thread_loop_unlock) \
++    PW_TIME_SYMBOL(X)
++
++static struct {
++#define DECLARE(name) __typeof__(name) *name;
++    PW_SYMBOLS(DECLARE)
++#undef DECLARE
++    bool loaded;
++} pw;
++
++static void load_pipewire(void)
++{
++    void *lib = dlopen("libpipewire-0.3.so.0", RTLD_NOW | RTLD_LOCAL);
++    if (!lib)
++        return;
++#define LOAD(name) \
++    pw.name = dlsym(lib, #name); \
++    if (!pw.name) { dlclose(lib); return; }
++    PW_SYMBOLS(LOAD)
++#undef LOAD
++    pw.loaded = true;
++}
++
++static bool have_pipewire(void)
++{
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++    pthread_once(&once, load_pipewire);
++    return pw.loaded;
++}
++
++#define pw_context_connect pw.pw_context_connect
++#define pw_context_destroy pw.pw_context_destroy
++#define pw_context_new pw.pw_context_new
++#define pw_core_get_context pw.pw_core_get_context
++#define pw_deinit pw.pw_deinit
++#define pw_get_library_version pw.pw_get_library_version
++#define pw_init pw.pw_init
++#define pw_properties_free pw.pw_properties_free
++#define pw_properties_new pw.pw_properties_new
++#define pw_properties_set pw.pw_properties_set
++#define pw_properties_setf pw.pw_properties_setf
++#define pw_proxy_destroy pw.pw_proxy_destroy
++#define pw_stream_add_listener pw.pw_stream_add_listener
++#define pw_stream_connect pw.pw_stream_connect
++#define pw_stream_dequeue_buffer pw.pw_stream_dequeue_buffer
++#define pw_stream_destroy pw.pw_stream_destroy
++#define pw_stream_flush pw.pw_stream_flush
++#define pw_stream_new pw.pw_stream_new
++#define pw_stream_queue_buffer pw.pw_stream_queue_buffer
++#define pw_stream_set_active pw.pw_stream_set_active
++#define pw_stream_set_control pw.pw_stream_set_control
++#define pw_stream_state_as_string pw.pw_stream_state_as_string
++#define pw_stream_update_params pw.pw_stream_update_params
++#define pw_stream_update_properties pw.pw_stream_update_properties
++#define pw_thread_loop_destroy pw.pw_thread_loop_destroy
++#define pw_thread_loop_get_loop pw.pw_thread_loop_get_loop
++#define pw_thread_loop_get_time pw.pw_thread_loop_get_time
++#define pw_thread_loop_lock pw.pw_thread_loop_lock
++#define pw_thread_loop_new pw.pw_thread_loop_new
++#define pw_thread_loop_signal pw.pw_thread_loop_signal
++#define pw_thread_loop_start pw.pw_thread_loop_start
++#define pw_thread_loop_stop pw.pw_thread_loop_stop
++#define pw_thread_loop_timed_wait_full pw.pw_thread_loop_timed_wait_full
++#define pw_thread_loop_unlock pw.pw_thread_loop_unlock
++#define pw_stream_get_time_n pw.pw_stream_get_time_n
++#define pw_stream_get_time pw.pw_stream_get_time
++
++static uint64_t stream_nsec(void)
+ {
+     struct timespec ts;
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+     return SPA_TIMESPEC_TO_NSEC(&ts);
+ }
+-#endif
+ 
+ enum init_state {
+     INIT_STATE_NONE,
+@@ -67,6 +176,9 @@
+ struct priv {
+     struct pw_thread_loop *loop;
+     struct pw_stream *stream;
++#if !PW_CHECK_VERSION(0, 3, 50)
++    const struct spa_io_position *position;
++#endif
+     struct pw_core *core;
+     struct spa_hook stream_listener;
+     struct spa_hook core_listener;
+@@ -168,7 +280,7 @@
+ {
+     struct ao *ao = userdata;
+     struct priv *p = ao->priv;
+-    struct pw_time time;
++    struct pw_time time = {0};
+     struct pw_buffer *b;
+     void *data[MP_NUM_CHANNELS];
+ 
+@@ -180,13 +292,27 @@
+     struct spa_buffer *buf = b->buffer;
+ 
+     int nframes = buf->datas[0].maxsize / ao->sstride;
++#if PW_CHECK_VERSION(0, 3, 50)
+     if (b->requested != 0)
+         nframes = MPMIN(b->requested, nframes);
++#else
++    if (p->position) {
++        const struct spa_io_clock *clock = &p->position->clock;
++        if (clock->duration && clock->rate.num && clock->rate.denom) {
++            uint64_t frames = clock->duration * clock->rate.num * ao->samplerate;
++            nframes = MPMIN(nframes, (frames + clock->rate.denom - 1) / clock->rate.denom);
++        }
++    }
++#endif
+ 
+     for (int i = 0; i < buf->n_datas; i++)
+         data[i] = buf->datas[i].data;
+ 
++#if PW_CHECK_VERSION(0, 3, 50)
+     pw_stream_get_time_n(p->stream, &time, sizeof(time));
++#else
++    pw_stream_get_time(p->stream, &time);
++#endif
+     if (time.rate.denom == 0)
+         time.rate.denom = ao->samplerate;
+     if (time.rate.num == 0)
+@@ -196,8 +322,10 @@
+     end_time += MP_TIME_S_TO_NS(nframes) / ao->samplerate;
+     end_time += MP_TIME_S_TO_NS(time.delay) * time.rate.num / time.rate.denom;
+     end_time += MP_TIME_S_TO_NS(time.queued / ao->sstride) / ao->samplerate;
++#if PW_CHECK_VERSION(0, 3, 50)
+     end_time += MP_TIME_S_TO_NS(time.buffered) / ao->samplerate;
+-    end_time -= pw_stream_get_nsec(p->stream) - time.now;
++#endif
++    end_time -= stream_nsec() - time.now;
+ 
+     int samples = ao_read_data(ao, data, nframes, end_time, NULL, false, false);
+     b->size = samples;
+@@ -315,7 +443,20 @@
+     }
+ }
+ 
++#if !PW_CHECK_VERSION(0, 3, 50)
++static void on_io_changed(void *data, uint32_t id, void *area, uint32_t size)
++{
++    struct ao *ao = data;
++    struct priv *p = ao->priv;
++    if (id == SPA_IO_Position)
++        p->position = size >= sizeof(struct spa_io_clock) ? area : NULL;
++}
++#endif
++
+ static const struct pw_stream_events stream_events = {
++#if !PW_CHECK_VERSION(0, 3, 50)
++    .io_changed = on_io_changed,
++#endif
+     .version = PW_VERSION_STREAM_EVENTS,
+     .param_changed = on_param_changed,
+     .process = on_process,
+@@ -328,7 +469,8 @@
+     struct priv *p = ao->priv;
+     if (p->loop)
+         pw_thread_loop_stop(p->loop);
+-    spa_hook_remove(&p->stream_listener);
++    if (p->stream)
++        spa_hook_remove(&p->stream_listener);
+     spa_zero(p->stream_listener);
+     if (p->stream)
+         pw_stream_destroy(p->stream);
+@@ -433,12 +575,13 @@
+     if (pw_registry_add_listener(registry, &registry_listener, &for_each_sink_registry_events, &revents_ctx) < 0)
+         goto destroy_registry;
+ 
+-    while (!done_ctx.done)
+-        pw_thread_loop_wait(priv->loop);
+-
++    struct timespec deadline;
++    if (pw_thread_loop_get_time(priv->loop, &deadline, SPA_NSEC_PER_SEC) >= 0) {
++        while (!done_ctx.done && pw_thread_loop_timed_wait_full(priv->loop, &deadline) >= 0) {}
++        if (done_ctx.done)
++            ret = 0;
++    }
+     spa_hook_remove(&registry_listener);
+-
+-    ret = 0;
+ 
+ destroy_registry:
+     pw_proxy_destroy((struct pw_proxy *)registry);
+@@ -565,6 +708,8 @@
+ 
+ static int init(struct ao *ao)
+ {
++    if (!have_pipewire())
++        return -1;
+     struct priv *p = ao->priv;
+     uint8_t buffer[1024];
+     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
+@@ -838,6 +983,8 @@
+ 
+ static int hotplug_init(struct ao *ao)
+ {
++    if (!have_pipewire())
++        return -1;
+     struct priv *priv = ao->priv;
+ 
+     int res = pipewire_init_boilerplate(ao);

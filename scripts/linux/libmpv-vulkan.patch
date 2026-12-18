@@ -1,0 +1,223 @@
+diff -urN a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -1354,6 +1354,7 @@
+ if features['vulkan']
+     dependencies += vulkan
+     sources += files('video/out/hwdec/hwdec_vulkan.c',
++                     'video/out/vulkan/libmpv.c',
+                      'video/out/vulkan/context.c',
+                      'video/out/vulkan/utils.c',
+                      'video/filter/vf_gpu_vulkan.c')
+@@ -1851,7 +1852,7 @@
+                  description: 'mpv media player client library')
+ 
+     headers = ['include/mpv/client.h', 'include/mpv/render.h',
+-               'include/mpv/render_d3d11.h', 'include/mpv/render_gl.h',
++               'include/mpv/render_d3d11.h',
+                'include/mpv/stream_cb.h']
+     install_headers(headers, subdir: 'mpv')
+ 
+diff -urN a/video/out/drm_params.h b/video/out/drm_params.h
+--- a/video/out/drm_params.h
++++ b/video/out/drm_params.h
+@@ -0,0 +1,10 @@
++#pragma once
++typedef struct mpv_drm_draw_surface_size {
++    int width, height;
++} mpv_drm_draw_surface_size;
++
++typedef struct mpv_drm_params_v2 {
++    int fd, crtc_id, connector_id;
++    struct _drmModeAtomicReq **atomic_request_ptr;
++    int render_fd;
++} mpv_drm_params_v2;
+diff -urN a/video/out/gpu/libmpv_gpu.c b/video/out/gpu/libmpv_gpu.c
+--- a/video/out/gpu/libmpv_gpu.c
++++ b/video/out/gpu/libmpv_gpu.c
+@@ -1,17 +1,12 @@
+ #include "config.h"
+ #include "hwdec.h"
+ #include "libmpv_gpu.h"
+-#include "mpv/render_gl.h"
++#include "video/out/drm_params.h"
+ #include "video.h"
+ #include "video/out/libmpv.h"
+ 
+ static const struct libmpv_gpu_context_fns *context_backends[] = {
+-#if HAVE_D3D11
+-    &libmpv_gpu_context_d3d11,
+-#endif
+-#if HAVE_GL
+-    &libmpv_gpu_context_gl,
+-#endif
++    &libmpv_gpu_context_vulkan,
+     NULL
+ };
+ 
+@@ -37,11 +32,11 @@
+     },
+     [MPV_RENDER_PARAM_DRM_DRAW_SURFACE_SIZE] = {
+         .name = "drm_draw_surface_size",
+-        .size = sizeof (mpv_opengl_drm_draw_surface_size),
++        .size = sizeof (mpv_drm_draw_surface_size),
+     },
+     [MPV_RENDER_PARAM_DRM_DISPLAY_V2] = {
+         .name = "drm_params_v2",
+-        .size = sizeof (mpv_opengl_drm_params_v2),
++        .size = sizeof (mpv_drm_params_v2),
+     },
+ };
+ 
+@@ -159,16 +154,7 @@
+ static int get_target_size(struct render_backend *ctx, mpv_render_param *params,
+                            int *out_w, int *out_h)
+ {
+-    struct priv *p = ctx->priv;
+-
+-    // Mapping the surface is cheap, better than adding new backend entrypoints.
+-    struct ra_tex *tex;
+-    int err = p->context->fns->wrap_fbo(p->context, params, &tex);
+-    if (err < 0)
+-        return err;
+-    *out_w = tex->params.w;
+-    *out_h = tex->params.h;
+-    return 0;
++    return giligili_size(params, out_w, out_h) ? 0 : MPV_ERROR_INVALID_PARAMETER;
+ }
+ 
+ static int render(struct render_backend *ctx, mpv_render_param *params,
+@@ -176,7 +162,8 @@
+ {
+     struct priv *p = ctx->priv;
+ 
+-    // Mapping the surface is cheap, better than adding new backend entrypoints.
++    if (giligili_decoded(p->context, params, frame->current))
++        return 0;
+     struct ra_tex *tex;
+     int err = p->context->fns->wrap_fbo(p->context, params, &tex);
+     if (err < 0)
+diff -urN a/video/out/hwdec/hwdec_drmprime.c b/video/out/hwdec/hwdec_drmprime.c
+--- a/video/out/hwdec/hwdec_drmprime.c
++++ b/video/out/hwdec/hwdec_drmprime.c
+@@ -28,7 +28,7 @@
+ 
+ #include "config.h"
+ 
+-#include "mpv/render_gl.h"
++#include "video/out/drm_params.h"
+ #include "options/m_config.h"
+ #include "osdep/io.h"
+ #include "video/fmt-conversion.h"
+@@ -98,7 +98,7 @@
+      * there are extensions that supposedly provide this information from the
+      * drivers. Not properly documented. Of course.
+      */
+-    mpv_opengl_drm_params_v2 *params = ra_get_native_resource(hw->ra_ctx->ra,
++    mpv_drm_params_v2 *params = ra_get_native_resource(hw->ra_ctx->ra,
+                                                               "drm_params_v2");
+ 
+     /*
+diff -urN a/video/out/hwdec/hwdec_drmprime_overlay.c b/video/out/hwdec/hwdec_drmprime_overlay.c
+--- a/video/out/hwdec/hwdec_drmprime_overlay.c
++++ b/video/out/hwdec/hwdec_drmprime_overlay.c
+@@ -29,7 +29,7 @@
+ #include "video/hwdec.h"
+ #include "common/msg.h"
+ #include "options/m_config.h"
+-#include "mpv/render_gl.h"
++#include "video/out/drm_params.h"
+ #include "video/out/drm_atomic.h"
+ #include "video/out/drm_common.h"
+ #include "video/out/drm_prime.h"
+@@ -152,8 +152,8 @@
+ 
+     // grab atomic request from native resources
+     if (p->ctx) {
+-        struct mpv_opengl_drm_params_v2 *drm_params;
+-        drm_params = (mpv_opengl_drm_params_v2 *)ra_get_native_resource(ra, "drm_params_v2");
++        struct mpv_drm_params_v2 *drm_params;
++        drm_params = (mpv_drm_params_v2 *)ra_get_native_resource(ra, "drm_params_v2");
+         if (!drm_params) {
+             MP_ERR(hw, "Failed to retrieve drm params from native resources\n");
+             return -1;
+@@ -170,7 +170,7 @@
+ 
+         // grab draw plane windowing info to eventually upscale the overlay
+         // as egl windows could be upscaled to draw plane.
+-        struct mpv_opengl_drm_draw_surface_size *draw_surface_size = ra_get_native_resource(ra, "drm_draw_surface_size");
++        struct mpv_drm_draw_surface_size *draw_surface_size = ra_get_native_resource(ra, "drm_draw_surface_size");
+         if (draw_surface_size) {
+             scale_dst_rect(hw, draw_surface_size->width, draw_surface_size->height, dst, &p->dst);
+         } else {
+@@ -259,7 +259,7 @@
+     drmprime_video_plane = opts->drmprime_video_plane;
+     talloc_free(tmp);
+ 
+-    struct mpv_opengl_drm_params_v2 *drm_params;
++    struct mpv_drm_params_v2 *drm_params;
+ 
+     drm_params = ra_get_native_resource(hw->ra_ctx->ra, "drm_params_v2");
+     if (drm_params) {
+diff -urN a/video/out/hwdec/hwdec_vaapi.c b/video/out/hwdec/hwdec_vaapi.c
+--- a/video/out/hwdec/hwdec_vaapi.c
++++ b/video/out/hwdec/hwdec_vaapi.c
+@@ -33,7 +33,7 @@
+ #include "video/vaapi.h"
+ 
+ #if HAVE_VAAPI_DRM
+-#include "mpv/render_gl.h"
++#include "video/out/drm_params.h"
+ #endif
+ 
+ #if HAVE_VAAPI_X11
+@@ -62,7 +62,7 @@
+ 
+ static VADisplay *create_drm_va_display(struct ra *ra)
+ {
+-    mpv_opengl_drm_params_v2 *params = ra_get_native_resource(ra, "drm_params_v2");
++    mpv_drm_params_v2 *params = ra_get_native_resource(ra, "drm_params_v2");
+     if (!params || params->render_fd == -1)
+         return NULL;
+ 
+diff -urN a/video/out/libmpv_sw.c b/video/out/libmpv_sw.c
+--- a/video/out/libmpv_sw.c
++++ b/video/out/libmpv_sw.c
+@@ -1,4 +1,3 @@
+-#include "mpv/render_gl.h"
+ #include "libmpv.h"
+ #include "sub/osd.h"
+ #include "video/sws_utils.h"
+diff -urN a/video/out/vulkan/context_display.c b/video/out/vulkan/context_display.c
+--- a/video/out/vulkan/context_display.c
++++ b/video/out/vulkan/context_display.c
+@@ -26,7 +26,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ 
+-#include "mpv/render_gl.h"
++#include "video/out/drm_params.h"
+ #include "video/out/drm_common.h"
+ #endif
+ 
+@@ -290,7 +290,7 @@
+     uint32_t refresh_rate;
+ 
+ #if HAVE_DRM
+-    struct mpv_opengl_drm_params_v2 drm_params;
++    struct mpv_drm_params_v2 drm_params;
+ #endif
+ };
+ 
+diff -urN a/video/out/gpu/libmpv_gpu.h b/video/out/gpu/libmpv_gpu.h
+--- a/video/out/gpu/libmpv_gpu.h
++++ b/video/out/gpu/libmpv_gpu.h
+@@ -37,5 +37,6 @@
+     void (*destroy)(struct libmpv_gpu_context *ctx);
+ };
+ 
+-extern const struct libmpv_gpu_context_fns libmpv_gpu_context_gl;
+-extern const struct libmpv_gpu_context_fns libmpv_gpu_context_d3d11;
++extern const struct libmpv_gpu_context_fns libmpv_gpu_context_vulkan;
++bool giligili_size(mpv_render_param *, int *, int *);
++bool giligili_decoded(struct libmpv_gpu_context *, mpv_render_param *, struct mp_image *);
