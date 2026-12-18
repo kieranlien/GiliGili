@@ -148,7 +148,7 @@ fn leaves_owned_and_interrupted_sequences_with_content() {
 }
 
 #[test]
-fn ignores_wheel_and_touchscreen_swipes() {
+fn ignores_wheel_and_unclaimed_touchscreen_swipes() {
     for source in [ScrollSource::Pointer, ScrollSource::Touch] {
         let mut swipe = HistorySwipe::default();
         for (phase, distance) in [(Started, 100.), (Ended, 0.)] {
@@ -182,4 +182,18 @@ fn momentum_cannot_complete_a_swipe_and_is_swallowed_only_after_travel() {
     inertial.touch_phase = Ended;
     assert!(swipe.capture(&inertial).suppress);
     assert!(!swipe.capture(&inertial).suppress);
+}
+
+#[test]
+fn touch_navigation_requires_an_inward_swipe_from_the_edge() {
+    let edge = |x, dx| {
+        let mut e = event(Started, dx, 0.);
+        e.position.x = px(x);
+        Direction::edge(&e, px(800.))
+    };
+    assert_eq!(edge(16., 16.), Some(Direction::Back));
+    assert_eq!(edge(783., -16.), Some(Direction::Forward));
+    assert_eq!(edge(16., -16.), None);
+    assert_eq!(edge(400., 16.), None);
+    assert_eq!(edge(799., 0.), None);
 }
