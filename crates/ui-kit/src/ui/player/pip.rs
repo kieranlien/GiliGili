@@ -574,12 +574,14 @@ impl<T: PipSource> MiniPlayer<T> {
                 let timeline = cx.new(|_| SliderState::new().max(1.).step(0.01));
                 let timeline_focus = cx.focus_handle().tab_stop(true);
                 let input = [
-                    cx.subscribe_in(&timeline, window, |view, _, event: &SliderEvent, _, cx| {
+                    cx.subscribe_in(&timeline, window, |view, _, event: &SliderEvent, window, cx| {
                         match event {
                             SliderEvent::Change(_) => view.scrubbing = true,
                             SliderEvent::Release(SliderValue::Single(value)) => {
-                                view.scrubbing = false;
-                                view.action(PipAction::Seek(*value), cx);
+                                if view.scrubbing || !window.last_input_was_touch() {
+                                    view.scrubbing = false;
+                                    view.action(PipAction::Seek(*value), cx);
+                                }
                             }
                             _ => {}
                         }
@@ -1416,7 +1418,8 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         if descendant_focused {
             self.keyboard_reveal = false;
         }
-        let show_tools = self.hovered
+        let show_tools = window.last_input_was_touch()
+            || self.hovered
             || self.scrubbing && !self.locked
             || window.is_window_active()
                 && (self.keyboard_reveal || window.last_input_was_keyboard() && descendant_focused);
@@ -1455,6 +1458,14 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                             if !hovered {
                                 view.timeline_hovered = false;
                             }
+                            cx.notify();
+                        }
+                    });
+                });
+                let cancel = view.clone();
+                super::input::on_touch_drag_cancel(window, move |_, cx| {
+                    let _ = cancel.update(cx, |view, cx| {
+                        if std::mem::take(&mut view.scrubbing) {
                             cx.notify();
                         }
                     });

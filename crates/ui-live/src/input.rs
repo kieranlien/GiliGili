@@ -4,7 +4,7 @@ use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::player::{
     danmaku_hint,
     frame::save_png,
-    input::{FullscreenMode, ScrollAction},
+    input::{FullscreenMode, ScrollAction, TouchAction},
     volume::{STEP, VolumeAction},
 };
 
@@ -266,6 +266,27 @@ impl LiveView {
     ) -> bool {
         if self.controls_locked || self.active().is_none() {
             return false;
+        }
+        if event.source == gpui_kit::ScrollSource::Touch {
+            if !self.is_player_fullscreen(window) {
+                self.overlay.touch_pan = Default::default();
+                return false;
+            }
+            match self.overlay.touch_pan.update(event, size, None) {
+                Some(TouchAction::Brightness(delta)) => {
+                    if !self.audio_only {
+                        let hint = self.overlay.brightness.adjust(delta);
+                        self.player_hint(hint, window, cx);
+                    }
+                }
+                Some(TouchAction::Volume(delta)) => {
+                    self.on_volume_action(VolumeAction::Step(delta), window, cx);
+                    self.player_hint(format!("音量 {}%", self.player_volume().level), window, cx);
+                }
+                _ => {}
+            }
+            window.prevent_default();
+            return true;
         }
         if let Some(ScrollAction::Volume(delta)) = ScrollAction::from_event(event, size) {
             self.on_volume_action(VolumeAction::Step(delta), window, cx);

@@ -91,6 +91,10 @@ impl<P: MenuPanel> ControlMenu<P> {
         cx: &mut Context<T>,
         dismiss: fn(&mut T, &mut Window, &mut Context<T>),
     ) -> Option<MenuOpened<P>> {
+        if window.last_input_was_touch() {
+            self.hover = None;
+            return None;
+        }
         if event == MenuEvent::Trigger(true)
             && !self.is_open_for(target.panel)
             && window.is_window_active()

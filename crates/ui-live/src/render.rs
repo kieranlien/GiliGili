@@ -293,7 +293,7 @@ impl LiveView {
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
                 view.overlay.cursor.hovered = *hovered;
-                if *hovered {
+                if *hovered && !window.last_input_was_touch() {
                     view.show_controls(window, cx);
                 } else {
                     view.refresh_controls(window, cx);
@@ -303,6 +303,14 @@ impl LiveView {
                 view.show_controls(window, cx);
             }))
             .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                if window.last_input_was_touch() && !view.controls_locked && event.standard_click() {
+                    if matches!(event,ClickEvent::Mouse(mouse) if mouse.up.click_count == 2) {
+                        view.toggle_pause(cx);
+                    } else {
+                        view.tap_controls(window, cx);
+                    }
+                    return;
+                }
                 if !view.audio_only
                     && !view.controls_locked
                     && event.standard_click()
@@ -427,6 +435,7 @@ impl LiveView {
                     .0
                 }),
             ))
+            .children(self.overlay.brightness.shade())
             .child(player::Waiting::from_label(waiting))
             .children(status.map(|status| {
                 div()

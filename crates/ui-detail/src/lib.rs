@@ -661,6 +661,12 @@ impl DetailView {
         let controls = cx.new(|cx| chrome::ControlStrip::new(owner, &slider, &progress_focus, cx));
         let controls_focus = cx.focus_handle();
         let slider_events = cx.subscribe_in(&slider, window, |view, _, event, window, cx| {
+            if window.last_input_was_touch()
+                && matches!(event, SliderEvent::Release(_))
+                && !matches!(view.playback, Playback::Active { progress: Progress::Dragging(_), .. })
+            {
+                return;
+            }
             view.scrub(event, cx);
             view.warm_finished_recommendations(cx);
             view.refresh_controls(window, cx);
@@ -2738,7 +2744,8 @@ impl DetailView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(frame),
+                .child(frame)
+                .children(self.overlay.brightness.shade()),
             picture,
         )
     }
@@ -2775,7 +2782,7 @@ impl DetailView {
             .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
                 view.overlay.cursor.hovered = *hovered;
-                if *hovered {
+                if *hovered && !window.last_input_was_touch() {
                     view.show_controls(window, cx);
                 } else {
                     view.refresh_controls(window, cx);
@@ -2923,7 +2930,9 @@ impl DetailView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, _, window, cx| {
-                            view.begin_speed_hold(HoldTrigger::Pointer, window, cx);
+                            if !window.last_input_was_touch() {
+                                view.begin_speed_hold(HoldTrigger::Pointer, window, cx);
+                            }
                         }),
                     )
                     .on_mouse_up(

@@ -5,7 +5,7 @@ use std::{
 
 use gpui_kit::{
     App, ClickEvent, FocusHandle, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke,
-    ScrollDelta, ScrollEvent, ScrollSource, Window, component::WindowExt,
+    ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window, component::WindowExt,
 };
 
 use ui_core::shortcuts::{PLAYBACK_SPACE, Shortcut, ShortcutBindings, release_key};
@@ -202,6 +202,84 @@ impl PressedKeys {
     }
 }
 
+pub fn on_touch_drag_cancel(window: &mut Window, cancel: impl Fn(&mut Window, &mut App) + 'static) {
+    window.on_mouse_event(move |event: &gpui_kit::TouchDragEvent, phase, window, cx| {
+        if phase.capture() && event.phase == TouchPhase::Cancelled {
+            cancel(window, cx);
+        }
+    });
+}
+
+#[derive(Default)]
+pub enum TouchPan {
+    #[default]
+    Idle,
+    Seek(f64),
+    Brightness,
+    Volume,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TouchAction {
+    Brightness(f32),
+    Preview(f64),
+    Seek(f64),
+    Volume(f32),
+}
+
+impl TouchPan {
+    pub fn update(
+        &mut self,
+        event: &ScrollEvent,
+        size: [f32; 2],
+        position: Option<f64>,
+    ) -> Option<TouchAction> {
+        let [width, height] = size;
+        if event.source != ScrollSource::Touch
+            || event.touch_phase == TouchPhase::Cancelled
+            || width <= 0.
+            || height <= 0.
+        {
+            *self = Self::Idle;
+            return None;
+        }
+        let ScrollDelta::Pixels(delta) = event.delta else {
+            return None;
+        };
+        if event.touch_phase == TouchPhase::Started {
+            *self = if delta.x.abs() > delta.y.abs() {
+                position.map(Self::Seek).unwrap_or_default()
+            } else if f32::from(event.position.x) >= width / 2. && delta.y != gpui_kit::Pixels::ZERO {
+                Self::Volume
+            } else if delta.y != gpui_kit::Pixels::ZERO {
+                Self::Brightness
+            } else {
+                Self::Idle
+            };
+        }
+        let ended = event.touch_phase == TouchPhase::Ended;
+        let action = match self {
+            Self::Idle => None,
+            Self::Brightness => (delta.y != gpui_kit::Pixels::ZERO)
+                .then(|| TouchAction::Brightness(-f32::from(delta.y) / height)),
+            Self::Volume => (delta.y != gpui_kit::Pixels::ZERO)
+                .then(|| TouchAction::Volume(-f32::from(delta.y) / height * 100.)),
+            Self::Seek(target) => {
+                *target += f64::from(f32::from(delta.x) / width) * 90.;
+                Some(if ended {
+                    TouchAction::Seek(*target)
+                } else {
+                    TouchAction::Preview(*target)
+                })
+            }
+        };
+        if ended {
+            *self = Self::Idle;
+        }
+        action
+    }
+}
+
 pub enum ScrollAction {
     Volume(f32),
     Seek(f64),
@@ -235,6 +313,37 @@ impl ScrollAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_pan_commits_only_on_release_and_ignores_momentum() {
+        use gpui_kit::{point, px};
+        use TouchPhase::*;
+        let mut pan = TouchPan::default();
+        let mut step = |phase, x, y, start, position| {
+            pan.update(
+                &ScrollEvent {
+                    source: ScrollSource::Touch,
+                    touch_phase: phase,
+                    position: point(px(start), px(10.)),
+                    delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                    ..Default::default()
+                },
+                [400., 200.],
+                position,
+            )
+        };
+        assert_eq!(step(Started, 100., 0., 50., Some(10.)), Some(TouchAction::Preview(32.5)));
+        assert_eq!(step(Ended, 100., 0., 50., Some(11.)), Some(TouchAction::Seek(55.)));
+        assert_eq!(step(Moved, 20., 0., 50., Some(12.)), None);
+        assert_eq!(step(Started, -100., 0., 50., Some(30.)), Some(TouchAction::Preview(7.5)));
+        assert_eq!(step(Cancelled, 0., 0., 50., None), None);
+        assert_eq!(step(Ended, 0., 0., 50., Some(30.)), None);
+        assert_eq!(step(Started, 100., 0., 300., None), None);
+        assert_eq!(step(Started, 0., -50., 50., None), Some(TouchAction::Brightness(0.25)));
+        assert_eq!(step(Started, 0., -50., 300., None), Some(TouchAction::Volume(25.)));
+        assert_eq!(step(Ended, 0., 0., 300., None), None);
+        assert_eq!(step(Moved, 0., -50., 300., None), None);
+    }
 
     #[test]
     fn vertical_wheel_changes_volume_and_horizontal_wheel_seeks() {

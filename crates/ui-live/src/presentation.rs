@@ -102,6 +102,8 @@ impl RoomStatus {
 #[derive(Default)]
 pub(super) struct ControlsOverlay {
     visibility: Visibility,
+    pub(super) brightness: player::frame::Brightness,
+    pub(super) touch_pan: player::input::TouchPan,
     wake: Option<Task<()>>,
     pub(super) cursor: player::overlay::PlayerCursor,
     pub(super) strip_hovered: bool,
@@ -117,6 +119,7 @@ impl ControlsOverlay {
     pub(super) fn suspend(&mut self, cx: &gpui_kit::App) {
         self.cursor.restore(cx);
         self.wake.take();
+        self.touch_pan = Default::default();
         self.visibility = Visibility::Held;
     }
 }
@@ -378,6 +381,16 @@ impl LiveView {
             && !window.is_fullscreen_transitioning()
     }
 
+    pub(super) fn tap_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.overlay.visibility.shown() {
+            self.overlay.visibility = Visibility::Hidden;
+            self.overlay.wake.take();
+            cx.notify();
+        } else {
+            self.show_controls(window, cx);
+        }
+    }
+
     pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.sync_control_visibility(true, window, cx) {
             cx.notify();
@@ -407,7 +420,9 @@ impl LiveView {
         }
         let playback = self.active().map(|active| (&active.status.phase, active.paused));
         let held = stream_holds_controls(self.audio_only, playback)
-            || window.is_window_active() && (self.overlay.strip_hovered || self.overlay.header_hovered)
+            || !window.last_input_was_touch()
+                && window.is_window_active()
+                && (self.overlay.strip_hovered || self.overlay.header_hovered)
             || self.control_menu.active().is_some()
             || self.editing_player_chat(window, cx)
             || self.controls_focus.contains_focused(window, cx)

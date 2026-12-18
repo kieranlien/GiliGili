@@ -143,6 +143,8 @@ impl ExpandedLayout {
 #[derive(Default)]
 pub(super) struct VodOverlay {
     visibility: Visibility,
+    pub(super) brightness: player::frame::Brightness,
+    pub(super) touch_pan: player::input::TouchPan,
     wake: Option<Task<()>>,
     pub(super) cursor: player::overlay::PlayerCursor,
     strip_hovered: bool,
@@ -157,6 +159,7 @@ impl VodOverlay {
     pub(super) fn suspend(&mut self, cx: &gpui_kit::App) {
         self.cursor.restore(cx);
         self.wake.take();
+        self.touch_pan = Default::default();
         self.visibility = Visibility::Held;
     }
 }
@@ -222,6 +225,16 @@ impl DetailView {
         }
     }
 
+    pub(super) fn tap_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.overlay.visibility.shown() {
+            self.overlay.visibility = Visibility::Hidden;
+            self.overlay.wake.take();
+            cx.notify();
+        } else {
+            self.show_controls(window, cx);
+        }
+    }
+
     pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.sync_control_visibility(true, window, cx) {
             cx.notify();
@@ -249,7 +262,8 @@ impl DetailView {
                 if status.phase == Phase::Playing
         );
         let fullscreen = self.is_player_fullscreen(window);
-        let hovered = window.is_window_active() && self.overlay.strip_hovered;
+        let hovered =
+            !window.last_input_was_touch() && window.is_window_active() && self.overlay.strip_hovered;
         let held = !playing
             || self.media.audio_only
             || hovered
