@@ -30,8 +30,8 @@ pub fn verify_mpv(path: &Path) -> Result<()> {
         symbols
             .lines()
             .any(|line| line.split_whitespace().next_back()
-                == Some("_mpv_giligili_render_videotoolbox_v1")),
-        "Missing VideoToolbox patch in {}",
+                == Some("_mpv_giligili_render_corevideo_v2")),
+        "Missing CoreVideo patch in {}",
         path.display()
     );
     ensure!(

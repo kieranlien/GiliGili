@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf};
 
 #[cfg(target_os = "macos")]
-pub(super) const VIDEO_TOOLBOX: &std::ffi::CStr = c"mpv_giligili_render_videotoolbox_v1";
+pub(super) const CORE_VIDEO: &std::ffi::CStr = c"mpv_giligili_render_corevideo_v2";
 
 pub(super) fn load_library() -> io::Result<()> {
     if libmpv2_sys::library().is_some() {
@@ -68,9 +68,9 @@ fn load_macos_library() -> io::Result<()> {
             let result = unsafe {
                 libmpv2_sys::load_checked(path, |library| {
                     library
-                        .get::<*const ()>(VIDEO_TOOLBOX.to_bytes_with_nul())
+                        .get::<*const ()>(CORE_VIDEO.to_bytes_with_nul())
                         .map(drop)
-                        .map_err(|_| io::Error::other("缺少 VideoToolbox 原生帧扩展"))
+                        .map_err(|_| io::Error::other("缺少 CoreVideo 输出扩展"))
                 })
             };
             match result {

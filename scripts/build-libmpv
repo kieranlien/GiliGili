@@ -13,7 +13,8 @@ revision=b0841e8c4d156b8403dc1876c4cbd9011eb583f3
 export SOURCE_DATE_EPOCH=1793835221
 meson_version=1.11.0
 glad_version=2.0.8
-placebo=(-Dopengl=enabled -Ddovi=enabled -Dlcms=enabled)
+gl=enabled
+placebo=(-Ddovi=enabled -Dlcms=enabled)
 cxx=stdc++
 link_flags="-Wl,--exclude-libs,ALL -Wl,--gc-sections"
 
@@ -21,11 +22,12 @@ source "$scripts/fetch-source"
 
 case $(uname -s) in
     Darwin)
+        gl=disabled
         cxx=c++
         link_flags="-Wl,-dead_strip -Wl,-exported_symbol,_mpv_*"
-        meson=(uvx --from "meson==$meson_version" --with ninja==1.13.0 --with "glad2==$glad_version" meson)
+        meson=(uvx --from "meson==$meson_version" --with ninja==1.13.0 --with jinja2==3.1.6 meson)
         ffmpeg=(--enable-gnutls --enable-videotoolbox)
-        mpv=(-Dgpl=false -Dlibcurl=enabled -Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled -Dgl-cocoa=enabled -Dvideotoolbox-gl=enabled)
+        mpv=(-Dgpl=false -Dlibcurl=enabled -Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled)
         library=lib/libmpv.2.dylib
         ;;
     Linux)
@@ -132,7 +134,7 @@ build dav1d --default-library=static -Denable_tools=false -Denable_tests=false
     make -j"$jobs" install
 )
 
-build libplacebo --default-library=static -Ddemos=false "${placebo[@]}"
+build libplacebo --default-library=static -Ddemos=false -Dopengl="$gl" "${placebo[@]}"
 sed -i.bak "/^Libs:/s/$/ -l$cxx/" deps/lib/pkgconfig/libplacebo.pc
 if [[ $OSTYPE == linux* ]]; then
     build libdrm --default-library=static -Dtests=false
@@ -142,7 +144,7 @@ if [[ $OSTYPE == linux* ]]; then
 fi
 export LDFLAGS="${LDFLAGS:-} $link_flags"
 build mpv -Dlua=disabled -Dlibmpv=true -Dcplayer=false -Db_lundef=true -Dbuild-date=false -Diconv=enabled \
-    -Dvector=enabled -Dlcms2=enabled -Dzimg=enabled -Dzlib=enabled -Dgl=enabled -Dplain-gl=enabled "${mpv[@]}"
+    -Dvector=enabled -Dlcms2=enabled -Dzimg=enabled -Dzlib=enabled -Dgl="$gl" -Dplain-gl="$gl" "${mpv[@]}"
 cp -L "deps/$library" ../build/
 if [[ $OSTYPE == linux* ]]; then
     patchelf --set-rpath "\$ORIGIN" ../build/libmpv.so.2

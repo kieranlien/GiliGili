@@ -51,14 +51,41 @@ fn load(mpv: &Mpv, path: &Path) {
     }
 }
 
+fn gpu_renderer(mpv: &Mpv, mode: SuperResolution) -> Renderer<'_> {
+    #[cfg(target_os = "macos")]
+    let target = Some(&media_core::playback::Target::CoreVideo);
+    #[cfg(not(target_os = "macos"))]
+    let target = None;
+    let mut renderer = Renderer::new(mpv, HardwareDecode::Auto, mode, target).unwrap();
+    renderer.set_wake(Some(crate::playback::wake::Wake::new()));
+    assert!(renderer.has_gpu_output());
+    renderer
+}
+
 fn draw(renderer: &mut Renderer<'_>, size: [u32; 2]) -> (image::RgbaImage, Duration) {
     let start = Instant::now();
     loop {
+        #[cfg(not(target_os = "macos"))]
         let now = Instant::now();
-        if let Some(Frame::Pixels(frame)) =
-            renderer.frame(Some(size.map(|v| v / 2)), 0, size, false).unwrap()
+        if let Some(frame) = renderer.frame(Some(size.map(|v| v / 2)), 0, size, false).unwrap()
+            && renderer.enhancement().state != EnhancementState::Pending
         {
-            return (frame.into_bgra(), now.elapsed());
+            #[cfg(target_os = "macos")]
+            let elapsed = start.elapsed();
+            #[cfg(not(target_os = "macos"))]
+            let elapsed = now.elapsed();
+            let pixels = match frame {
+                Frame::Pixels(image) => image,
+                Frame::Shared(frame) => renderer.capture(&frame).unwrap(),
+            }
+            .into_bgra();
+            let [w, h] = size;
+            let pixels = if pixels.dimensions() == (w, h) {
+                pixels
+            } else {
+                resize(&pixels, w, h, FilterType::Triangle)
+            };
+            return (pixels, elapsed);
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(1));
@@ -83,6 +110,7 @@ fn shader_thresholds_and_intermediate_textures() {
 
 #[test]
 #[ignore = "requires GPU rendering"]
+#[cfg(not(target_os = "macos"))]
 fn shader_failure_recovers_and_switches_while_paused() {
     let file = clip(&GrayImage::from_pixel(128, 128, Luma([128])), 2);
     let mpv = player();
@@ -139,8 +167,7 @@ fn compare_super_resolution_frames() {
     let output = std::path::PathBuf::from(std::env::var_os("GILIGILI_SR_OUTPUT").unwrap());
     fs::create_dir_all(&output).unwrap();
     let mpv = player();
-    let mut renderer = Renderer::new(&mpv, HardwareDecode::Auto, SuperResolution::Off, None).unwrap();
-    assert!(renderer.has_gpu_output());
+    let mut renderer = gpu_renderer(&mpv, SuperResolution::Off);
     load(&mpv, Path::new(&input));
     let size = dimensions(&mpv, "video-out-params/w", "video-out-params/h")
         .unwrap()
@@ -157,6 +184,7 @@ fn compare_super_resolution_frames() {
         ("quality", SuperResolution::Anime4kM),
     ] {
         renderer.set_super_resolution(mode);
+        renderer.redraw();
         let (mut pixels, _) = draw(&mut renderer, size);
         let pts = mpv.get_property::<f64>("time-pos").unwrap();
         assert_eq!(*position.get_or_insert(pts), pts);
@@ -192,8 +220,11 @@ fn benchmark_super_resolution() {
     const SAMPLES: usize = 40;
     let cases = [
         ("Off", SuperResolution::Off),
+        #[cfg(not(target_os = "macos"))]
         ("EASU", SuperResolution::Fsr),
+        #[cfg(not(target_os = "macos"))]
         ("RCAS 0", SuperResolution::Fsr),
+        #[cfg(not(target_os = "macos"))]
         ("RCAS 1", SuperResolution::Fsr),
         ("FSR", SuperResolution::Fsr),
         ("FSRCNNX", SuperResolution::Fsrcnnx),
@@ -261,9 +292,9 @@ fn benchmark_super_resolution() {
         let mut baseline = None;
         for ((label, mode), worst_p95) in cases.into_iter().zip(&mut worst) {
             let mpv = player();
-            let mut renderer = Renderer::new(&mpv, HardwareDecode::Auto, mode, None).unwrap();
-            assert!(renderer.has_gpu_output());
+            let mut renderer = gpu_renderer(&mpv, mode);
             load(&mpv, file.path());
+            #[cfg(not(target_os = "macos"))]
             if mode == SuperResolution::Fsr && label != "FSR" {
                 let shaders = Shaders::new(&mpv).unwrap();
                 let mut paths = shaders.paths(Pipeline::Preset(mode), false).unwrap();
@@ -297,7 +328,7 @@ fn benchmark_super_resolution() {
                     samples.push(time);
                 }
                 if i == WARMUP {
-                    assert_eq!(renderer.super_resolution.active(), mode != SuperResolution::Off);
+                    assert_eq!(renderer.enhancement().pipeline.is_some(), mode != SuperResolution::Off);
                     assert_eq!(frame.dimensions(), reference.dimensions());
                     if let Some(original) = &baseline {
                         assert!(&frame != original, "{mode:?} produced the unmodified frame");
@@ -347,14 +378,14 @@ fn benchmark_super_resolution() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn videotoolbox_skips_redundant_bilinear_downgrades() {
+fn corevideo_skips_redundant_bilinear_downgrades() {
     use SuperResolution::*;
     for mode in [Automatic, Fsr] {
         let mut state = SuperResolutionState::new(mode, true, false);
-        state.videotoolbox = true;
+        state.caps.native_filters = true;
         state.downgrade();
         assert_eq!(state.status.selected, Off);
-        state.videotoolbox = false;
+        state.caps.native_filters = false;
         state.request(mode);
         state.downgrade();
         assert_eq!(state.status.selected, Eco);
@@ -381,7 +412,9 @@ fn native_frames_resume_after_downsizing() {
         loop {
             let output = renderer.frame(Some([640, 360]), 0, size, false).unwrap();
             if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) = output {
-                assert_eq!(frame.yuv().is_some(), direct);
+                assert!(frame.yuv().is_some());
+                assert_eq!(frame.size(), if direct { [640, 360] } else { size });
+                assert_eq!(mpv.get_property::<String>("hwdec-current").unwrap(), "videotoolbox");
                 assert_eq!(
                     renderer.enhancement().state,
                     if direct {
@@ -390,7 +423,7 @@ fn native_frames_resume_after_downsizing() {
                         EnhancementState::Submitted
                     }
                 );
-                assert_eq!(renderer.super_resolution.active(), !direct);
+                assert!(!renderer.super_resolution.active());
                 break;
             }
             assert!(start.elapsed() < Duration::from_secs(5));
@@ -509,7 +542,7 @@ fn pipeline_uses_supported_stages() {
             };
             let files = stages(expected, compute);
             assert!(files.ends_with(&[CFL, shader]));
-            assert!(files.len() == 2 || files.len() == 3 && files[0].0 == "Normalize_YUV.glsl");
+            assert_eq!(files.len(), 2);
             let plain = Capabilities::default().pipeline(mode);
             assert_eq!(plain, Pipeline::Preset(mode));
             assert!(!stages(plain, compute).contains(&CFL));
@@ -522,7 +555,7 @@ fn pipeline_uses_supported_stages() {
 
 #[test]
 #[ignore = "requires GPU rendering"]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn general_quality_falls_back_after_a_broken_stage_and_downgrades() {
     let file = clip(&GrayImage::from_fn(256, 256, |x, y| Luma([((x + y) % 256) as u8])), 3);
     let mpv = player();
@@ -570,74 +603,94 @@ fn general_quality_falls_back_after_a_broken_stage_and_downgrades() {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires GPU rendering"]
-fn automatic_uses_gpu_shaders_for_software_decoded_frames() {
+fn software_decoding_keeps_yuv_shared_across_filter_and_display_changes() {
     use media_core::playback::{SharedFrame, Target};
-    let file = clip(&GrayImage::from_pixel(128, 128, Luma([190])), 2);
-    let mpv = player();
-    let mut renderer = Renderer::new(
-        &mpv,
-        HardwareDecode::Auto,
-        SuperResolution::Automatic,
-        Some(&Target::CoreVideo),
-    )
-    .unwrap();
-    load(&mpv, file.path());
-    let start = Instant::now();
-    loop {
-        if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
-            renderer.frame(Some([64, 64]), 0, [128, 128], false).unwrap()
-        {
-            assert_eq!(frame.size(), [128, 128]);
-            assert_eq!(renderer.enhancement().pipeline, Some(Pipeline::Preset(SuperResolution::Fsr)));
-            break;
-        }
-        assert!(start.elapsed() < Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "requires GPU rendering"]
-fn switching_range_preserves_the_paused_frame_and_clears_the_previous_target() {
-    use media_core::playback::{DynamicRange, SharedFrame, Target};
-    let file = clip(&GrayImage::from_pixel(128, 128, Luma([190])), 2);
+    let file = clip(&GrayImage::from_fn(128, 64, |x, _| Luma([if x < 64 { 32 } else { 200 }])), 2);
     let mpv = player();
     let mut renderer =
-        Renderer::new(&mpv, HardwareDecode::Off, SuperResolution::Eco, Some(&Target::CoreVideo))
+        Renderer::new(&mpv, HardwareDecode::Off, SuperResolution::Off, Some(&Target::CoreVideo))
             .unwrap();
+    renderer.set_wake(Some(crate::playback::wake::Wake::new()));
     load(&mpv, file.path());
-    let mut position = None;
-    for (source, hdr, pq, expand) in [
-        (DynamicRange::Sdr, HdrOutput::Auto, false, false),
-        (DynamicRange::Sdr, HdrOutput::Expand, false, true),
-        (DynamicRange::Pq, HdrOutput::Expand, true, false),
-        (DynamicRange::Pq, HdrOutput::Off, false, false),
+    let mut pts = None;
+    for (mode, rotation, expand, size, pipeline) in [
+        (SuperResolution::Off, 0, false, [64, 32], None),
+        (SuperResolution::Eco, 0, true, [64, 32], Some(Pipeline::Bilinear)),
+        (SuperResolution::Fsr, 0, false, [128, 64], Some(Pipeline::MetalFsr)),
+        (SuperResolution::ArtCnnC4F16, 0, false, [128, 64], Some(Pipeline::MetalArtCnn)),
+        (SuperResolution::Fsrcnnx, 0, false, [128, 64], Some(Pipeline::MetalFsrcnnx)),
+        (SuperResolution::Anime4kS, 0, false, [128, 64], Some(Pipeline::MetalAnime4kS)),
+        (SuperResolution::Off, 90, false, [32, 64], None),
+        (SuperResolution::Off, 0, false, [64, 32], None),
     ] {
-        renderer.super_resolution.source = Some([64, 64]);
-        renderer.super_resolution.caps.range = Some(source);
-        renderer.super_resolution.hdr = hdr;
+        renderer.set_super_resolution(mode);
+        renderer.super_resolution.hdr = if expand {
+            HdrOutput::Expand
+        } else {
+            HdrOutput::Auto
+        };
         renderer.redraw();
         let start = Instant::now();
         loop {
             assert!(start.elapsed() < Duration::from_secs(5));
-            match renderer.frame(Some([64, 64]), 0, [128, 128], false).unwrap() {
+            match renderer.frame(Some([64, 32]), rotation, [128, 64], false).unwrap() {
                 Some(Frame::Shared(SharedFrame::CoreVideo(frame))) => {
-                    assert_eq!(frame.size(), [64, 64]);
-                    assert_eq!(frame.packed_pq(), pq);
+                    assert_eq!(renderer.enhancement().pipeline, pipeline);
+                    assert_eq!(frame.size(), size);
                     assert_eq!(frame.sdr_to_hdr(), expand);
-                    assert_eq!(
-                        mpv.get_property::<String>("target-trc").unwrap(),
-                        if pq { "pq" } else { "auto" }
-                    );
-                    let pts = mpv.get_property::<f64>("time-pos").unwrap();
-                    assert_eq!(*position.get_or_insert(pts), pts);
-                    assert_eq!(frame.capture().unwrap().into_bgra().dimensions(), (64, 64));
+                    let yuv = frame.yuv().unwrap();
+                    assert_eq!(*pts.get_or_insert(yuv.pts), yuv.pts);
+                    let image = frame.capture().unwrap().into_bgra();
+                    assert!(image[(4, 4)][1] < 80 && image[(size[0] - 5, size[1] - 5)][1] > 160);
                     break;
                 }
                 Some(Frame::Pixels(_)) => panic!("expected shared CoreVideo output"),
                 None => thread::sleep(Duration::from_millis(1)),
             }
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv"]
+fn software_ten_bit_keeps_precision_in_corevideo() {
+    use media_core::playback::{SharedFrame, Target};
+    use video_frame::macos::Planes;
+    let mut file = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
+    writeln!(file, "YUV4MPEG2 W66 H32 F24:1 Ip A1:1 C420p10").unwrap();
+    for _ in 0..2 {
+        file.write_all(b"FRAME\n").unwrap();
+        for row in 0..48 {
+            for x in 0..66 {
+                let sample: u16 = if row >= 32 {
+                    512
+                } else if x < 33 {
+                    128
+                } else {
+                    812
+                };
+                file.write_all(&sample.to_le_bytes()).unwrap();
+            }
+        }
+    }
+    let mpv = player();
+    let mut renderer =
+        Renderer::new(&mpv, HardwareDecode::Off, SuperResolution::Off, Some(&Target::CoreVideo))
+            .unwrap();
+    load(&mpv, file.path());
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        if let Some(frame) = renderer.frame(Some([66, 32]), 0, [66, 32], false).unwrap() {
+            let Frame::Shared(SharedFrame::CoreVideo(frame)) = frame else {
+                panic!("expected CoreVideo")
+            };
+            assert_eq!(frame.yuv().unwrap().planes, Planes::TenBit);
+            let pixels = frame.capture().unwrap().into_bgra();
+            assert!(pixels[(4, 4)][1] < 80 && pixels[(60, 28)][1] > 160);
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
     }
 }

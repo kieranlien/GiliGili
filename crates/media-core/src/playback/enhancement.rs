@@ -113,6 +113,9 @@ pub enum EnhancementPipeline {
     ArtCnnCfl,
     Anime4kSCfl,
     Anime4kMCfl,
+    MetalFsrcnnx,
+    MetalArtCnn,
+    MetalFsr,
     MetalAnime4kS,
     MetalAnime4kM,
     Spatial([u32; 2]),
@@ -147,8 +150,9 @@ impl EnhancementPipeline {
             Self::Preset(SuperResolution::Anime4kS) => "Anime4K ×2 S",
             Self::Preset(SuperResolution::ArtCnnC4F16) => "ArtCNN C4F16",
             Self::Preset(mode) => mode.label(),
-            Self::FsrcnnxCfl => "FSRCNNX 8 + CfL",
-            Self::ArtCnnCfl => "ArtCNN C4F16 + CfL",
+            Self::MetalFsr => "Metal FSR 1.0",
+            Self::MetalFsrcnnx | Self::FsrcnnxCfl => "FSRCNNX 8 + CfL",
+            Self::MetalArtCnn | Self::ArtCnnCfl => "ArtCNN C4F16 + CfL",
             Self::MetalAnime4kS | Self::Anime4kSCfl => "Anime4K ×2 S + CfL",
             Self::Spatial(_) => "Metal 空间缩放",
             Self::MetalAnime4kM | Self::Anime4kMCfl => "Anime4K ×2 M + CfL",
@@ -258,36 +262,49 @@ impl VideoCapabilities {
         {
             return (Unavailable, None);
         }
-        let native = self.backend == FrameBackend::CoreVideo && self.native_filters;
-        if native
-            && mode == Mode::Automatic
-            && matches!(self.range, Some(super::DynamicRange::Pq | super::DynamicRange::Hdr10))
-        {
-            return (Direct, None);
-        }
-        let native = native
-            && self.bit_depth.is_none_or(|depth| depth == 8)
-            && matches!(self.range, None | Some(super::DynamicRange::Sdr));
-        let fits_native = native
-            && source[0].max(source[1]) <= 4096
-            && u64::from(source[0]) * u64::from(source[1]) <= 1920 * 1080;
-        let mode = match mode {
-            Mode::Automatic if native => {
-                let pipeline = match EnhancementPipeline::adaptive(source, size) {
-                    Some(EnhancementPipeline::Preset(Mode::Apple)) if self.apple_unavailable => {
-                        Some(EnhancementPipeline::Spatial(size))
+        if self.backend == FrameBackend::CoreVideo {
+            use EnhancementPipeline as Pipeline;
+            if mode == Mode::Eco {
+                return (Submitted, Some(Pipeline::Bilinear));
+            }
+            if !self.native_filters {
+                return (Unavailable, None);
+            }
+            if mode == Mode::Automatic
+                && matches!(self.range, Some(super::DynamicRange::Pq | super::DynamicRange::Hdr10))
+            {
+                return (Direct, None);
+            }
+            if self.bit_depth.is_some_and(|depth| depth != 8)
+                || !matches!(self.range, None | Some(super::DynamicRange::Sdr))
+            {
+                return (Unavailable, None);
+            }
+            let pipeline = match mode {
+                Mode::Automatic => match Pipeline::adaptive(source, size) {
+                    Some(Pipeline::Preset(Mode::Apple)) if self.apple_unavailable => {
+                        Pipeline::Spatial(size)
                     }
-                    other => other,
-                };
-                return (if pipeline.is_some() { Submitted } else { Bypassed }, pipeline);
-            }
-            Mode::Apple if !native => return (Unavailable, None),
-            Mode::Anime4kS if fits_native => {
-                return (Submitted, Some(EnhancementPipeline::MetalAnime4kS));
-            }
-            Mode::Anime4kM if fits_native => {
-                return (Submitted, Some(EnhancementPipeline::MetalAnime4kM));
-            }
+                    Some(pipeline) => pipeline,
+                    None => return (Bypassed, None),
+                },
+                Mode::Apple => Pipeline::Preset(Mode::Apple),
+                Mode::Fsr => Pipeline::MetalFsr,
+                _ if source[0].max(source[1]) > 4096
+                    || u64::from(source[0]) * u64::from(source[1]) > 1920 * 1080 =>
+                {
+                    return (Recovered, Some(Pipeline::Spatial(size)));
+                }
+                Mode::Fsrcnnx => Pipeline::MetalFsrcnnx,
+                Mode::ArtCnnC4F16 => Pipeline::MetalArtCnn,
+                Mode::Anime4kS => Pipeline::MetalAnime4kS,
+                Mode::Anime4kM => Pipeline::MetalAnime4kM,
+                Mode::Off | Mode::Eco => return (Bypassed, None),
+            };
+            return (Submitted, Some(pipeline));
+        }
+        let mode = match mode {
+            Mode::Apple => return (Unavailable, None),
             Mode::Automatic
                 if self.backend == FrameBackend::D3d11
                     && !self.rgb
@@ -321,6 +338,9 @@ impl EnhancementPipeline {
             Self::D3d11
                 | Self::Bilinear
                 | Self::Spatial(_)
+                | Self::MetalFsr
+                | Self::MetalFsrcnnx
+                | Self::MetalArtCnn
                 | Self::MetalAnime4kM
                 | Self::MetalAnime4kS
                 | Self::Preset(SuperResolution::Apple)
@@ -399,7 +419,6 @@ mod tests {
         use SuperResolution::*;
         for (backend, native_filters, expected) in [
             (CoreVideo, true, Preset(Apple)),
-            (CoreVideo, false, Preset(Fsr)),
             (FrameBackend::D3d11, false, D3d11),
             (DmaBuf, false, Preset(Fsr)),
         ] {
@@ -409,7 +428,14 @@ mod tests {
             assert_eq!(select(Automatic, [640, 360]), None);
             assert_eq!(select(Off, [1280, 720]), None);
             assert_eq!(select(Eco, [1280, 720]), Some(Bilinear));
-            assert_eq!(select(Fsrcnnx, [1280, 720]), Some(Preset(Fsrcnnx)));
+            assert_eq!(
+                select(Fsrcnnx, [1280, 720]),
+                Some(if native_filters {
+                    MetalFsrcnnx
+                } else {
+                    Preset(Fsrcnnx)
+                })
+            );
             assert_eq!(
                 select(Anime4kM, [1280, 720]),
                 Some(if native_filters {
@@ -449,14 +475,18 @@ mod tests {
         let select =
             |caps: VideoCapabilities| caps.select(SuperResolution::Automatic, input, output, 4096);
         assert_eq!(select(caps).1, Some(EnhancementPipeline::Spatial(output)));
+        assert_eq!(
+            select(VideoCapabilities { native_filters: false, ..caps }),
+            (EnhancementState::Unavailable, None)
+        );
         caps.range = Some(Pq);
         assert_eq!(select(caps), (EnhancementState::Direct, None));
         let anime =
             |caps: VideoCapabilities| caps.select(SuperResolution::Anime4kM, input, output, 4096).1;
-        assert_eq!(anime(caps), Some(EnhancementPipeline::Preset(SuperResolution::Anime4kM)));
+        assert_eq!(anime(caps), None);
         caps.range = Some(super::super::DynamicRange::Sdr);
         caps.bit_depth = Some(10);
-        assert_eq!(anime(caps), Some(EnhancementPipeline::Preset(SuperResolution::Anime4kM)));
+        assert_eq!(anime(caps), None);
         caps.bit_depth = Some(8);
         assert_eq!(anime(caps), Some(EnhancementPipeline::MetalAnime4kM));
         assert_eq!(

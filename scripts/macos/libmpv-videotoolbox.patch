@@ -1,19 +1,23 @@
-diff --git a/video/out/giligili_videotoolbox.h b/video/out/giligili_videotoolbox.h
+diff --git a/video/out/giligili_corevideo.h b/video/out/giligili_corevideo.h
 new file mode 100644
-index 0000000..9cc49a8
+index 0000000..cde2e34
 --- /dev/null
-+++ b/video/out/giligili_videotoolbox.h
-@@ -0,0 +1,25 @@
-+#ifndef MPV_GILIGILI_VIDEOTOOLBOX_H
-+#define MPV_GILIGILI_VIDEOTOOLBOX_H
++++ b/video/out/giligili_corevideo.h
+@@ -0,0 +1,29 @@
++#ifndef MPV_GILIGILI_COREVIDEO_H
++#define MPV_GILIGILI_COREVIDEO_H
 +
 +#include <stdbool.h>
 +#include <stdint.h>
 +#include <CoreVideo/CoreVideo.h>
 +#include "include/mpv/render.h"
 +
-+struct giligili_vt_frame_v1 {
++struct giligili_cv_frame_v2 {
 +    CVPixelBufferRef buffer;
++    const uint8_t *planes[2];
++    ptrdiff_t stride[2];
++    int width, height;
++    uint32_t format;
 +    double pts;
 +    uint64_t generation;
 +    uint32_t primaries, transfer, matrix, range;
@@ -22,41 +26,95 @@ index 0000000..9cc49a8
 +    float min_luma, max_luma, max_cll, max_fall;
 +};
 +
-+typedef bool (*giligili_vt_sink_v1)(void *, const struct giligili_vt_frame_v1 *);
++typedef bool (*giligili_cv_sink_v2)(void *, const struct giligili_cv_frame_v2 *);
 +
-+MPV_EXPORT int mpv_giligili_render_videotoolbox_v1(mpv_render_context *ctx,
-+                                                   giligili_vt_sink_v1 sink,
-+                                                   void *sink_ctx);
++MPV_EXPORT int mpv_giligili_render_corevideo_v2(mpv_render_context *ctx,
++                                              giligili_cv_sink_v2 sink,
++                                              void *sink_ctx);
 +
 +#endif
+diff --git a/video/out/libmpv_sw.c b/video/out/libmpv_sw.c
+index a4f8189..372b49c 100644
+--- a/video/out/libmpv_sw.c
++++ b/video/out/libmpv_sw.c
+@@ -2,8 +2,10 @@
+ #include "libmpv.h"
+ #include "sub/osd.h"
+ #include "video/sws_utils.h"
++#include "video/hwdec.h"
+
+ struct priv {
++    struct mp_hwdec_ctx vt;
+     struct libmpv_gpu_context *context;
+
+     struct mp_sws_context *sws;
+@@ -24,6 +26,16 @@ static int init(struct render_backend *ctx, mpv_render_param *params)
+     if (!api)
+         return MPV_ERROR_INVALID_PARAMETER;
+
++    if (!strcmp(api, "corevideo")) {
++        p->vt.driver_name = "videotoolbox";
++        p->vt.hw_imgfmt = IMGFMT_VIDEOTOOLBOX;
++        ctx->hwdec_devs = hwdec_devices_create();
++        if (av_hwdevice_ctx_create(&p->vt.av_device_ref, AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
++                                   NULL, NULL, 0) >= 0)
++            hwdec_devices_add(ctx->hwdec_devs, &p->vt);
++        return 0;
++    }
++
+     if (strcmp(api, MPV_RENDER_API_TYPE_SW) != 0)
+         return MPV_ERROR_NOT_IMPLEMENTED;
+
+@@ -39,6 +51,10 @@ static bool check_format(struct render_backend *ctx, int imgfmt)
+ {
+     struct priv *p = ctx->priv;
+
++    if (ctx->hwdec_devs)
++        return imgfmt == IMGFMT_NV12 || imgfmt == IMGFMT_P010 ||
++               (imgfmt == IMGFMT_VIDEOTOOLBOX && p->vt.av_device_ref);
++
+     // Note: we don't know the output format yet. Using an arbitrary supported
+     //       format is fine, because we know that any supported input format can
+     //       be converted to any supported output format.
+@@ -84,6 +100,8 @@ static void resize(struct render_backend *ctx, struct mp_rect *src,
+ static int get_target_size(struct render_backend *ctx, mpv_render_param *params,
+                            int *out_w, int *out_h)
+ {
++    if (ctx->hwdec_devs)
++        return MPV_ERROR_UNSUPPORTED;
+     int *sz = get_mpv_render_param(params, MPV_RENDER_PARAM_SW_SIZE, NULL);
+     if (!sz)
+         return MPV_ERROR_INVALID_PARAMETER;
+@@ -191,7 +209,14 @@ static int render(struct render_backend *ctx, mpv_render_param *params,
+
+ static void destroy(struct render_backend *ctx)
+ {
+-    // nop
++    struct priv *p = ctx->priv;
++    if (ctx->hwdec_devs) {
++        if (p->vt.av_device_ref) {
++            hwdec_devices_remove(ctx->hwdec_devs, &p->vt);
++            av_buffer_unref(&p->vt.av_device_ref);
++        }
++        hwdec_devices_destroy(ctx->hwdec_devs);
++    }
+ }
+
+ const struct render_backend_fns render_backend_sw = {
 diff --git a/video/out/vo_libmpv.c b/video/out/vo_libmpv.c
-index 558a1de..b23c746 100644
+index 558a1de..088922d 100644
 --- a/video/out/vo_libmpv.c
 +++ b/video/out/vo_libmpv.c
-@@ -27,6 +27,12 @@
+@@ -27,6 +27,8 @@
 
  #include "libmpv.h"
 
-+#if HAVE_VIDEOTOOLBOX_GL && defined(__APPLE__)
-+#include "giligili_videotoolbox.h"
-+#include "video/out/gpu/lcms.h"
-+#include "video/out/gpu/video.h"
-+#endif
++#include "giligili_corevideo.h"
 +
  #if HAVE_MACOS_COCOA_CB
  #include "osdep/mac/app_bridge.h"
  #endif
-@@ -61,6 +67,9 @@ struct mpv_render_context {
-     struct mp_log *log;
-     struct mpv_global *global;
-     struct mp_client_api *client_api;
-+#if HAVE_VIDEOTOOLBOX_GL && defined(__APPLE__)
-+    struct m_config_cache *videotoolbox_opts;
-+#endif
-
-     atomic_bool in_use;
-
-@@ -91,6 +100,7 @@ struct mpv_render_context {
+@@ -91,6 +93,7 @@ struct mpv_render_context {
      bool redrawing;                 // next_frame was a redraw request
      int64_t flip_count;
      struct vo_frame *cur_frame;
@@ -64,7 +122,7 @@ index 558a1de..b23c746 100644
      struct mp_image_params img_params;
      int vp_w, vp_h;
      bool flip;
-@@ -333,11 +343,26 @@ bool mp_render_context_acquire(mpv_render_context *ctx)
+@@ -333,11 +336,14 @@ bool mp_render_context_acquire(mpv_render_context *ctx)
      return atomic_compare_exchange_strong(&ctx->in_use, &prev, true);
  }
 
@@ -77,23 +135,11 @@ index 558a1de..b23c746 100644
      mp_mutex_lock(&ctx->lock);
 
 -    int do_render =
-+    if (sink) {
-+        struct vo_frame *frame = ctx->next_frame;
-+        if (!frame && ctx->current_generation == ctx->frame_generation)
-+            frame = ctx->cur_frame;
-+        if (!frame || !frame->current ||
-+            !sink(sink_ctx, frame->current, ctx->frame_generation))
-+        {
-+            mp_mutex_unlock(&ctx->lock);
-+            return 0;
-+        }
-+    }
-+
 +    int do_render = !sink &&
          !GET_MPV_RENDER_PARAM(params, MPV_RENDER_PARAM_SKIP_RENDERING, int, 0);
 
      if (do_render) {
-@@ -392,6 +417,7 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+@@ -392,6 +398,7 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
          mp_cond_broadcast(&ctx->video_wait);
          talloc_free(ctx->cur_frame);
          ctx->cur_frame = vo_frame_ref(frame);
@@ -101,51 +147,78 @@ index 558a1de..b23c746 100644
      } else {
          frame = vo_frame_ref(ctx->cur_frame);
          if (frame)
-@@ -423,8 +449,117 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
-         mp_mutex_unlock(&ctx->lock);
-     }
+@@ -402,6 +409,8 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+     if (!frame)
+         frame = &dummy;
 
--    return err;
-+    return sink ? 1 : err;
-+}
++    uint64_t generation = ctx->current_generation;
++    bool valid = generation == ctx->frame_generation;
+     mp_mutex_unlock(&ctx->lock);
+
+     MP_STATS(ctx, "glcb-render");
+@@ -411,6 +420,9 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+     if (do_render)
+         err = ctx->renderer->fns->render(ctx->renderer, params, frame);
+
++    if (sink && valid && frame->current)
++        err = sink(sink_ctx, frame->current, generation) ? 1 : MPV_ERROR_UNSUPPORTED;
 +
+     if (frame != &dummy)
+         talloc_free(frame);
+
+@@ -426,6 +438,98 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+     return err;
+ }
+
 +int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
 +{
 +    return render_frame(ctx, params, NULL, NULL);
 +}
 +
-+#if HAVE_VIDEOTOOLBOX_GL && defined(__APPLE__)
-+struct giligili_vt_request {
++struct giligili_cv_request {
 +    void *ctx;
-+    giligili_vt_sink_v1 sink;
++    giligili_cv_sink_v2 sink;
 +};
 +
-+static bool giligili_vt_frame(void *opaque, const struct mp_image *image,
++static bool giligili_cv_frame(void *opaque, const struct mp_image *image,
 +                              uint64_t generation)
 +{
 +    const struct mp_image_params *p = &image->params;
-+    if (image->imgfmt != IMGFMT_VIDEOTOOLBOX || !image->planes[3] ||
-+        p->rotate || p->vflip || image->icc_profile || p->repr.dovi ||
-+        image->enhancement_layer || image->film_grain ||
-+        (image->fields & MP_IMGFIELD_INTERLACED) ||
-+        p->crop.x0 || p->crop.y0 || p->crop.x1 != p->w || p->crop.y1 != p->h ||
-+        p->color.hdr.scene_avg || p->color.hdr.scene_max[0] ||
-+        p->color.hdr.scene_max[1] || p->color.hdr.scene_max[2])
++    if (p->vflip || p->repr.dovi || image->enhancement_layer ||
++        p->crop.x0 || p->crop.y0 || p->crop.x1 != p->w || p->crop.y1 != p->h)
 +        return false;
 +
-+    CVPixelBufferRef buffer = (CVPixelBufferRef)image->planes[3];
-+    OSType format = CVPixelBufferGetPixelFormatType(buffer);
-+    if ((format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
-+         format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
-+         format != kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange &&
-+         format != kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ||
-+        CVPixelBufferGetPlaneCount(buffer) != 2 || !CVPixelBufferGetIOSurface(buffer) ||
-+        CVPixelBufferGetWidth(buffer) != p->w || CVPixelBufferGetHeight(buffer) != p->h)
++    bool full = p->repr.levels == PL_COLOR_LEVELS_FULL;
++    CVPixelBufferRef buffer = NULL;
++    OSType format;
++    switch (image->imgfmt) {
++    case IMGFMT_VIDEOTOOLBOX:
++        buffer = (CVPixelBufferRef)image->planes[3];
++        if (!buffer || CVPixelBufferGetWidth(buffer) != p->w ||
++            CVPixelBufferGetHeight(buffer) != p->h)
++            return false;
++        format = CVPixelBufferGetPixelFormatType(buffer);
++        break;
++    case IMGFMT_NV12:
++        format = full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
++                      : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
++        break;
++    case IMGFMT_P010:
++        format = full ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
++                      : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
++        break;
++    default:
 +        return false;
++    }
 +
 +    const struct pl_hdr_metadata *hdr = &p->color.hdr;
-+    struct giligili_vt_frame_v1 frame = {
++    struct giligili_cv_frame_v2 frame = {
 +        .buffer = buffer,
++        .planes = {image->planes[0], image->planes[1]},
++        .stride = {image->stride[0], image->stride[1]},
++        .width = p->w,
++        .height = p->h,
++        .format = format,
 +        .pts = image->pts,
 +        .generation = generation,
 +        .primaries = p->color.primaries == PL_COLOR_PRIM_BT_709 ? 1 :
@@ -171,56 +244,28 @@ index 558a1de..b23c746 100644
 +        .max_fall = hdr->max_fall,
 +    };
 +    pl_chroma_location_offset(p->chroma_location, &frame.chroma_x, &frame.chroma_y);
-+    struct giligili_vt_request *request = opaque;
++    struct giligili_cv_request *request = opaque;
 +    return request->sink(request->ctx, &frame);
 +}
 +
-+static bool giligili_vt_direct_eligible(mpv_render_context *ctx)
-+{
-+    if (!ctx->videotoolbox_opts)
-+        ctx->videotoolbox_opts = m_config_cache_alloc(ctx, ctx->global, &mp_opt_root);
-+    m_config_cache_update(ctx->videotoolbox_opts);
-+
-+    const struct MPOpts *opts = ctx->videotoolbox_opts->opts;
-+    const struct gl_video_opts *gl = opts->gl_video_opts;
-+    const struct mp_icc_opts *icc = gl->icc_opts;
-+    if (opts->osd_level || opts->subs_shared->sub_visibility[0] ||
-+        opts->subs_shared->sub_visibility[1] ||
-+        (opts->lavfi_complex && opts->lavfi_complex[0]) || gl->blend_subs ||
-+        gl->deband || gl->interpolation || gl->unsharp || gl->gamma_auto ||
-+        gl->gamma != 1 || gl->target_prim || gl->target_trc || gl->target_peak ||
-+        (gl->target_gamut && gl->target_gamut[0]) ||
-+        (gl->user_shaders && gl->user_shaders[0]) ||
-+        icc->profile_auto || (icc->profile && icc->profile[0]))
-+        return false;
-+
-+    for (const struct m_obj_settings *vf = opts->vf_settings; vf && vf->name; vf++) {
-+        if (vf->enabled)
-+            return false;
-+    }
-+    return true;
-+}
-+
-+int mpv_giligili_render_videotoolbox_v1(mpv_render_context *ctx,
-+                                       giligili_vt_sink_v1 sink,
++int mpv_giligili_render_corevideo_v2(mpv_render_context *ctx,
++                                       giligili_cv_sink_v2 sink,
 +                                       void *sink_ctx)
 +{
 +    if (!ctx || !sink)
 +        return MPV_ERROR_INVALID_PARAMETER;
-+    if (!giligili_vt_direct_eligible(ctx))
-+        return 0;
-+    struct giligili_vt_request request = { .ctx = sink_ctx, .sink = sink };
++    struct giligili_cv_request request = { .ctx = sink_ctx, .sink = sink };
 +    int block = 0;
 +    mpv_render_param params[] = {
 +        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block}, {0}
 +    };
-+    return render_frame(ctx, params, giligili_vt_frame, &request);
- }
-+#endif
-
++    return render_frame(ctx, params, giligili_cv_frame, &request);
++}
++
  void mpv_render_context_report_swap(mpv_render_context *ctx)
  {
-@@ -545,6 +680,7 @@ done:
+     MP_STATS(ctx, "glcb-reportflip");
+@@ -545,6 +649,7 @@ done:
      if (ctx->next_frame) {
          talloc_free(ctx->cur_frame);
          ctx->cur_frame = ctx->next_frame;
@@ -228,7 +273,7 @@ index 558a1de..b23c746 100644
          ctx->next_frame = NULL;
          ctx->present_count += 2;
          mp_cond_signal(&ctx->video_wait);
-@@ -606,6 +742,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -606,6 +711,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
      case VOCTRL_RESET:
          mp_mutex_lock(&ctx->lock);
          forget_frames(ctx, false);
@@ -236,7 +281,7 @@ index 558a1de..b23c746 100644
          ctx->need_reset = true;
          mp_mutex_unlock(&ctx->lock);
          vo->want_redraw = true;
-@@ -672,6 +809,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
+@@ -672,6 +778,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
 
      mp_mutex_lock(&ctx->lock);
      forget_frames(ctx, true);

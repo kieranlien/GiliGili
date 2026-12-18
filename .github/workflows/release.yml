@@ -454,7 +454,7 @@ jobs:
                   puts(dlerror());
                   return 1;
               }
-              return !dlsym(lib, "mpv_giligili_render_videotoolbox_v1")
+              return !dlsym(lib, "mpv_giligili_render_corevideo_v2")
                   || !dlsym(lib, "mpv_giligili_interpolate_v1");
           }
           EOF

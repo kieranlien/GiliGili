@@ -198,6 +198,15 @@ fn an_enqueued_capture_survives_session_replacement() {
     let video = video();
     let (player, mut updates) = start(&backend, video.path(), true);
     let first = next_matching(&mut updates, |update| update.frame.is_some());
+    if std::env::var_os("GILIGILI_TEST_STOCK_LIBMPV").is_some() {
+        let Some(media_core::playback::Frame::Pixels(pixels)) = first.frame else {
+            panic!("expected software output")
+        };
+        assert_eq!(pixels.into_bgra().dimensions(), (16, 16));
+        drop(player);
+        backend.wait_for_stopped_players();
+        return;
+    }
     let media_core::playback::Frame::Shared(frame) = first.frame.unwrap() else {
         panic!("CoreVideo shared frame unavailable");
     };

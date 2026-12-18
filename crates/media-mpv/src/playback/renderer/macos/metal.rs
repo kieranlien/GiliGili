@@ -38,19 +38,24 @@ impl Submission {
 }
 
 pub(super) enum Filter {
-    Mirror,
+    Transform { rotation: i64, tone_map: bool },
+    Fsr([u32; 2]),
     Spatial([u32; 2]),
     Anime4k { quality: bool },
+    General { quality: bool },
     Apple(Arc<Frame>),
 }
 
 pub(super) struct Metal {
     queue: Object<dyn MTLCommandQueue>,
     library: Object<dyn MTLLibrary>,
-    mirror: Pipeline,
+    transform: Pipeline,
+    tone_map: Pipeline,
+    fsr: Option<Fsr>,
     spatial: Option<Pipeline>,
     restore: Option<Pipeline>,
     network: Option<Network>,
+    general: Option<LumaNetwork>,
     pool: Option<Pool>,
 }
 
@@ -74,14 +79,18 @@ impl Metal {
         let library = device
             .newLibraryWithSource_options_error(&NSString::from_str(include_str!("video.metal")), None)
             .map_err(|e| e.to_string())?;
-        let mirror = pipeline(&device, &library, "mirror")?;
+        let transform = pipeline(&device, &library, "transform_plane")?;
+        let tone_map = pipeline(&device, &library, "tone_map")?;
         Ok(Self {
             queue,
             library,
-            mirror,
+            transform,
+            tone_map,
+            fsr: None,
             spatial: None,
             restore: None,
             network: None,
+            general: None,
             pool: None,
         })
     }
@@ -89,6 +98,8 @@ impl Metal {
     pub(super) fn trim(&mut self) {
         self.network = None;
         self.pool = None;
+        self.fsr = None;
+        self.general = None;
     }
 
     pub(super) fn submit(
@@ -101,19 +112,17 @@ impl Metal {
     ) -> Result<Option<Submission>, String> {
         let size = input.size();
         let output_size = match &filter {
-            Filter::Mirror => size,
+            Filter::Transform { rotation, .. } => super::super::orient(size, *rotation),
             Filter::Apple(scaled) => scaled.size(),
-            Filter::Anime4k { .. } => size.map(|x| x * 2),
+            Filter::Anime4k { .. } | Filter::General { .. } => size.map(|x| x * 2),
+            Filter::Fsr(target) => target.map(|n| n.next_multiple_of(2)),
             Filter::Spatial(target) => {
                 let [w, h] = super::super::fit(size, *target);
                 [w.min(size[0] * 2), h.min(size[1] * 2)].map(|v| v.next_multiple_of(2))
             }
         };
         let format = CVPixelBufferGetPixelFormatType(input.image_buffer());
-        let pool = match &self.pool {
-            Some(pool) if pool.size == output_size && pool.format == format => pool,
-            _ => self.pool.insert(Pool::new(output_size, format)?),
-        };
+        let pool = Pool::get(&mut self.pool, output_size, format)?;
         let Some(buffer) = pool.allocate()? else {
             return Ok(None);
         };
@@ -123,6 +132,12 @@ impl Metal {
         let dst = planes(&device, &buffer, yuv.planes, MTLTextureUsage::ShaderWrite)?;
         if !matches!(filter, Filter::Anime4k { .. }) {
             self.network = None;
+        }
+        if !matches!(filter, Filter::General { .. }) {
+            self.general = None;
+        }
+        if !matches!(filter, Filter::Fsr(_)) {
+            self.fsr = None;
         }
         let command = self.queue.commandBuffer().ok_or("Metal 指令缓冲区不可用")?;
         let encode = |work: &dyn Fn(&Encoder)| -> Result<(), String> {
@@ -134,6 +149,18 @@ impl Metal {
         let [x, y] = yuv.color.chroma_offset;
         let params = [x, y, f32::from(mirrored), 0.];
         match &filter {
+            Filter::General { quality } => {
+                if self
+                    .general
+                    .as_ref()
+                    .is_none_or(|model| model.quality != *quality || model.size != size)
+                {
+                    self.general = None;
+                    self.general = Some(LumaNetwork::new(&device, &self.library, *quality, size)?);
+                }
+                let model = self.general.as_ref().ok_or("通用超分不可用")?;
+                encode(&|encoder| model.encode(encoder, &src, &dst, params))?;
+            }
             Filter::Anime4k { quality } => {
                 if self
                     .network
@@ -145,6 +172,17 @@ impl Metal {
                 }
                 let network = self.network.as_ref().ok_or("Anime4K 不可用")?;
                 encode(&|encoder| network.encode(encoder, &src, &dst, yuv, mirrored))?;
+            }
+            Filter::Fsr(_) => {
+                let fsr = match &self.fsr {
+                    Some(fsr) if fsr.size == output_size => fsr,
+                    _ => self.fsr.insert(Fsr::new(&device, &self.library, output_size)?),
+                };
+                encode(&|encoder| {
+                    constants(encoder, 0, &params);
+                    dispatch(encoder, &fsr.easu, &[&src[0], &src[1], &dst[1]], &fsr.intermediate);
+                    dispatch(encoder, &fsr.rcas, &[&fsr.intermediate], &dst[0]);
+                })?;
             }
             Filter::Spatial(_) => {
                 let spatial = match &self.spatial {
@@ -168,17 +206,43 @@ impl Metal {
                     dispatch(encoder, restore, &[&src[0], &src[1], &enhanced, &dst[1]], &dst[0]);
                 })?;
             }
-            Filter::Mirror => {
-                encode(&|encoder| {
-                    for (input, output) in src.iter().zip(&dst) {
-                        dispatch(encoder, &self.mirror, &[input], output);
-                    }
-                })?;
+            Filter::Transform { rotation, tone_map } => {
+                let turns = rotation.rem_euclid(360) as u32 / 90;
+                let transform = [turns, u32::from(mirrored)];
+                if *tone_map && yuv.color.transfer == video_frame::macos::Transfer::Pq {
+                    let matrix = yuv.conversion();
+                    encode(&|encoder| {
+                        constants(encoder, 0, &transform);
+                        constants(encoder, 1, matrix.as_flattened());
+                        constants(
+                            encoder,
+                            2,
+                            &[x, y, f32::from(yuv.color.range == video_frame::macos::Range::Full), 0.],
+                        );
+                        dispatch(encoder, &self.tone_map, &[&src[0], &src[1], &dst[1]], &dst[0]);
+                    })?;
+                    yuv.color.primaries = video_frame::macos::Primaries::Bt709;
+                    yuv.color.transfer = video_frame::macos::Transfer::Bt1886;
+                    yuv.color.matrix = video_frame::macos::Matrix::Bt709;
+                    yuv.color.chroma_offset = [0.; 2];
+                } else {
+                    encode(&|encoder| {
+                        constants(encoder, 0, &transform);
+                        for (input, output) in src.iter().zip(&dst) {
+                            dispatch(encoder, &self.transform, &[input], output);
+                        }
+                    })?;
+                    let [u, v] = match turns {
+                        1 => [-y, x],
+                        2 => [-x, -y],
+                        3 => [y, -x],
+                        _ => [x, y],
+                    };
+                    yuv.color.chroma_offset = [if mirrored { -u } else { u }, v];
+                }
             }
         }
-        if matches!(filter, Filter::Mirror) {
-            yuv.color.chroma_offset[0] *= -1.;
-        } else {
+        if !matches!(filter, Filter::Transform { .. }) {
             yuv.color.chroma_offset = [0.; 2];
         }
         let frame = Arc::new(
@@ -249,7 +313,7 @@ fn plane(
         .ok_or_else(|| format!("Metal 无法导入平面 {i}"))
 }
 
-struct Pool {
+pub(super) struct Pool {
     size: [u32; 2],
     format: u32,
     buffers: CFRetained<CVPixelBufferPool>,
@@ -257,6 +321,16 @@ struct Pool {
 }
 
 impl Pool {
+    pub(super) fn get(slot: &mut Option<Self>, size: [u32; 2], format: u32) -> Result<&Self, String> {
+        if slot
+            .as_ref()
+            .is_none_or(|pool| pool.size != size || pool.format != format)
+        {
+            *slot = Some(Self::new(size, format)?);
+        }
+        slot.as_ref().ok_or_else(|| "CoreVideo 帧池不可用".into())
+    }
+
     fn new(size: [u32; 2], format: u32) -> Result<Self, String> {
         let surface = CFDictionary::<CFType, CFType>::empty();
         let attrs = CFDictionary::from_slices(
@@ -296,7 +370,7 @@ impl Pool {
         })
     }
 
-    fn allocate(&self) -> Result<Option<CFRetained<CVPixelBuffer>>, String> {
+    pub(super) fn allocate(&self) -> Result<Option<CFRetained<CVPixelBuffer>>, String> {
         let mut buffer = ptr::null_mut();
         let status = unsafe {
             CVPixelBufferPool::create_pixel_buffer_with_aux_attributes(
@@ -335,6 +409,161 @@ fn constants<T: Copy>(encoder: &Encoder, index: usize, values: &[T]) {
     unsafe { encoder.setBytes_length_atIndex(NonNull::from(values).cast(), size_of_val(values), index) };
 }
 
+struct Fsr {
+    size: [u32; 2],
+    easu: Pipeline,
+    rcas: Pipeline,
+    intermediate: Texture,
+}
+
+impl Fsr {
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        library: &ProtocolObject<dyn MTLLibrary>,
+        size: [u32; 2],
+    ) -> Result<Self, String> {
+        let desc = descriptor(
+            MTLPixelFormat::R16Float,
+            size[0] as usize,
+            size[1] as usize,
+            MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite,
+            MTLStorageMode::Private,
+        );
+        Ok(Self {
+            size,
+            easu: pipeline(device, library, "easu")?,
+            rcas: pipeline(device, library, "rcas")?,
+            intermediate: device.newTextureWithDescriptor(&desc).ok_or("FSR 临时纹理分配失败")?,
+        })
+    }
+}
+
+struct LumaNetwork {
+    quality: bool,
+    size: [u32; 2],
+    features: Pipeline,
+    layer: Pipeline,
+    output: Pipeline,
+    weights: Vec<Vec<half::f16>>,
+    scratch: Vec<Texture>,
+}
+
+impl LumaNetwork {
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        library: &ProtocolObject<dyn MTLLibrary>,
+        quality: bool,
+        size: [u32; 2],
+    ) -> Result<Self, String> {
+        let channels = if quality { 4 } else { 2 };
+        Ok(Self {
+            quality,
+            size,
+            features: pipeline(device, library, "luma_features")?,
+            layer: pipeline(device, library, "luma_layer")?,
+            output: pipeline(device, library, "luma_output")?,
+            weights: luma_weights(quality).ok_or("通用超分权重无效")?,
+            scratch: scratch_textures(device, size, 3 * channels)?,
+        })
+    }
+
+    fn encode(&self, encoder: &Encoder, src: &[Texture; 2], dst: &[Texture; 2], params: [f32; 4]) {
+        let n = self.scratch.len() / 3;
+        let features = &self.scratch[..n];
+        for (index, texture) in features.iter().enumerate() {
+            constants(encoder, 0, &self.weights[index]);
+            constants(encoder, 1, &[u32::from(self.quality)]);
+            dispatch(encoder, &self.features, &[&src[0]], texture);
+        }
+        let mut input = features;
+        for layer in 1..=6 {
+            let start = (2 - layer % 2) * n;
+            let output = &self.scratch[start..start + n];
+            let textures: [&Texture; 8] =
+                std::array::from_fn(|i| if i < 4 { &input[i % n] } else { &features[i % n] });
+            for (index, texture) in output.iter().take(if layer == 6 { 1 } else { n }).enumerate() {
+                constants(encoder, 0, &self.weights[layer * n + index]);
+                constants(encoder, 1, &[u32::from(self.quality), layer as u32, index as u32, 0]);
+                dispatch(encoder, &self.layer, &textures, texture);
+            }
+            input = output;
+        }
+        let mut params = params;
+        params[3] = f32::from(self.quality);
+        constants(encoder, 0, &params);
+        dispatch(encoder, &self.output, &[&src[0], &src[1], &input[0], &dst[0]], &dst[1]);
+    }
+}
+
+fn luma_weights(quality: bool) -> Option<Vec<Vec<half::f16>>> {
+    let source = if quality {
+        include_str!("../shaders/ArtCNN_C4F16_Fragment.glsl")
+    } else {
+        include_str!("../shaders/fsrcnnx/FSRCNNX_x2_8-0-4-1.glsl")
+    };
+    let n = if quality { 4 } else { 2 };
+    let mut layers = Vec::new();
+    for line in source.lines().map(str::trim) {
+        let values = if line.starts_with("vec4 result = vec4(") || line.starts_with("vec4 res = vec4(") {
+            if layers.len() == n * 6 + 1 {
+                break;
+            }
+            layers.push(Vec::new());
+            line
+        } else if line.starts_with("result += ")
+            || line.starts_with("res += mat")
+            || line.starts_with("res += vec")
+        {
+            line
+        } else if line.starts_with("res = max") {
+            line.split_once(" + ")?.1
+        } else {
+            continue;
+        };
+        let values = values.split_once('(')?.1.split_once(')')?.0;
+        for number in values.split(',') {
+            layers
+                .last_mut()?
+                .push(half::f16::from_f32(number.trim().parse().ok()?));
+        }
+    }
+    for (index, values) in layers.iter().enumerate() {
+        let expected = match (quality, index / n) {
+            (true, 0) => 40,
+            (true, _) => 580,
+            (false, 0) => 104,
+            (false, 5) => 40,
+            (false, 6) => 292,
+            _ => 296,
+        };
+        if values.len() != expected {
+            return None;
+        }
+    }
+    (layers.len() == n * 6 + 1).then_some(layers)
+}
+
+fn scratch_textures(
+    device: &ProtocolObject<dyn MTLDevice>,
+    size: [u32; 2],
+    count: usize,
+) -> Result<Vec<Texture>, String> {
+    let desc = descriptor(
+        MTLPixelFormat::RGBA16Float,
+        size[0] as usize,
+        size[1] as usize,
+        MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite,
+        MTLStorageMode::Private,
+    );
+    (0..count)
+        .map(|_| {
+            device
+                .newTextureWithDescriptor(&desc)
+                .ok_or_else(|| "Metal 临时纹理分配失败".to_owned())
+        })
+        .collect()
+}
+
 struct Network {
     quality: bool,
     size: [u32; 2],
@@ -353,16 +582,7 @@ impl Network {
         size: [u32; 2],
     ) -> Result<Self, String> {
         let weights = weights(quality).ok_or("Anime4K 权重无效")?;
-        let desc = descriptor(
-            MTLPixelFormat::RGBA16Float,
-            size[0] as usize,
-            size[1] as usize,
-            MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite,
-            MTLStorageMode::Private,
-        );
-        let scratch = (0..if quality { 7 } else { 2 })
-            .map(|_| device.newTextureWithDescriptor(&desc).ok_or("Metal 临时纹理分配失败"))
-            .collect::<Result<_, _>>()?;
+        let scratch = scratch_textures(device, size, if quality { 7 } else { 2 })?;
         Ok(Self {
             quality,
             size,
@@ -598,7 +818,8 @@ mod tests {
         let mut metal = Metal::new().unwrap();
         for hdr in [false, true] {
             let source = sample(hdr);
-            let result = render(&mut metal, &source, Filter::Mirror, true);
+            let result =
+                render(&mut metal, &source, Filter::Transform { rotation: 0, tone_map: false }, true);
             let yuv = result.yuv().unwrap();
             assert_eq!(yuv.color.chroma_offset, [0.5, 0.]);
             assert_eq!((yuv.pts, yuv.generation), (2.5, 7));
@@ -662,6 +883,72 @@ mod tests {
         image::imageops::flip_horizontal_in_place(&mut expected);
         let mirror = render(&mut metal, &source, Filter::Spatial([48, 24]), true);
         assert_eq!(mirror.capture().unwrap().into_bgra(), expected);
+    }
+
+    #[test]
+    fn transform_rotates_both_planes_and_converts_pq_to_sdr() {
+        if MTLCreateSystemDefaultDevice().is_none() {
+            return;
+        }
+        let mut metal = Metal::new().unwrap();
+        let source = sample(false);
+        for rotation in [90, 180, 270] {
+            for mirrored in [false, true] {
+                let output = render(
+                    &mut metal,
+                    &source,
+                    Filter::Transform { rotation, tone_map: false },
+                    mirrored,
+                );
+                for plane in [0, 1] {
+                    let w = 32 >> plane;
+                    let h = 16 >> plane;
+                    let stride = 1 << plane;
+                    let input = plane_bytes(&source, plane);
+                    let result = plane_bytes(&output, plane);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let (mut u, v, width) = match rotation {
+                                90 => (h - 1 - y, x, h),
+                                180 => (w - 1 - x, h - 1 - y, w),
+                                _ => (y, w - 1 - x, h),
+                            };
+                            if mirrored {
+                                u = width - 1 - u;
+                            }
+                            let i = (y * w + x) * stride;
+                            let j = (v * width + u) * stride;
+                            assert_eq!(&input[i..i + stride], &result[j..j + stride]);
+                        }
+                    }
+                }
+            }
+        }
+        let source = sample(true);
+        let output =
+            render(&mut metal, &source, Filter::Transform { rotation: 90, tone_map: true }, false);
+        assert_eq!(output.yuv().unwrap().color.transfer, Transfer::Bt1886);
+        assert_eq!(output.yuv().unwrap().color.primaries, Primaries::Bt709);
+        let image = output.capture().unwrap().into_bgra();
+        assert!(image[(4, 4)][1] < image[(4, 28)][1]);
+    }
+
+    #[test]
+    fn general_models_preserve_edges_and_mirror_the_scaled_frame() {
+        if MTLCreateSystemDefaultDevice().is_none() {
+            return;
+        }
+        let mut metal = Metal::new().unwrap();
+        let source = sample(false);
+        for quality in [false, true] {
+            let output = render(&mut metal, &source, Filter::General { quality }, false);
+            assert_eq!(output.size(), [64, 32]);
+            let mut expected = output.capture().unwrap().into_bgra();
+            assert!(expected[(8, 8)][1] < 80 && expected[(48, 8)][1] > 160);
+            image::imageops::flip_horizontal_in_place(&mut expected);
+            let mirror = render(&mut metal, &source, Filter::General { quality }, true);
+            assert_eq!(mirror.capture().unwrap().into_bgra(), expected);
+        }
     }
 
     #[test]

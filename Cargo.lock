@@ -4987,7 +4987,6 @@ dependencies = [
  "half",
  "image",
  "khronos-egl",
- "libc",
  "libmpv2",
  "libmpv2-sys",
  "media-core",

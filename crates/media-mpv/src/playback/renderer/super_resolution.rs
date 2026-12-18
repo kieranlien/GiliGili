@@ -34,29 +34,14 @@ const ART_FRAGMENT: Shader = shader!("ArtCNN_C4F16_Fragment.glsl");
 fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
     use SuperResolution::*;
 
-    macro_rules! with_cfl {
-        ($shader:ident) => {
-            &[
-                #[cfg(target_os = "macos")]
-                shader!("Normalize_YUV.glsl"),
-                CFL,
-                $shader,
-            ]
-        };
-    }
-
     match pipeline {
-        Pipeline::Anime4kSCfl => with_cfl!(SMALL),
-        Pipeline::Anime4kMCfl => with_cfl!(MEDIUM),
-        Pipeline::FsrcnnxCfl => with_cfl!(FSRCNNX),
+        Pipeline::Anime4kSCfl => &[CFL, SMALL],
+        Pipeline::Anime4kMCfl => &[CFL, MEDIUM],
+        Pipeline::FsrcnnxCfl => &[CFL, FSRCNNX],
         Pipeline::ArtCnnCfl if compute => &[CFL, ART],
-        Pipeline::ArtCnnCfl => with_cfl!(ART_FRAGMENT),
+        Pipeline::ArtCnnCfl => &[CFL, ART_FRAGMENT],
         Pipeline::Preset(ArtCnnC4F16) if compute => &[ART],
-        Pipeline::Preset(ArtCnnC4F16) => &[
-            #[cfg(target_os = "macos")]
-            shader!("Normalize_YUV.glsl"),
-            ART_FRAGMENT,
-        ],
+        Pipeline::Preset(ArtCnnC4F16) => &[ART_FRAGMENT],
         Pipeline::Preset(Fsr) => &[shader!("fsr/FSR_EASU.glsl"), shader!("fsr/FSR_RCAS.glsl")],
         Pipeline::Preset(Fsrcnnx) => &[FSRCNNX],
         Pipeline::Preset(Anime4kS) => &[SMALL],
@@ -65,6 +50,9 @@ fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
         | Pipeline::Bilinear
         | Pipeline::D3d11
         | Pipeline::Spatial(_)
+        | Pipeline::MetalFsr
+        | Pipeline::MetalFsrcnnx
+        | Pipeline::MetalArtCnn
         | Pipeline::MetalAnime4kS
         | Pipeline::MetalAnime4kM => &[],
     }
@@ -162,8 +150,6 @@ pub(in crate::playback) struct SuperResolutionState {
     source: Option<[u32; 2]>,
     caps: Capabilities,
     compute: bool,
-    #[cfg(target_os = "macos")]
-    videotoolbox: bool,
     basic_only: bool,
     pub(in crate::playback) hdr: HdrOutput,
     pub(super) presentation: video_frame::Presentation,
@@ -181,8 +167,6 @@ impl SuperResolutionState {
             source: None,
             caps: Capabilities::default(),
             compute,
-            #[cfg(target_os = "macos")]
-            videotoolbox: false,
             basic_only: false,
             hdr: HdrOutput::default(),
             presentation: Default::default(),
@@ -222,7 +206,7 @@ impl SuperResolutionState {
             _ => self.status.selected.lighter(),
         };
         #[cfg(target_os = "macos")]
-        if self.videotoolbox && self.status.selected == SuperResolution::Eco {
+        if self.caps.native_filters && self.status.selected == SuperResolution::Eco {
             self.status.selected = SuperResolution::Off;
         }
         self.status.pipeline = None;
@@ -235,13 +219,13 @@ impl SuperResolutionState {
 
     #[cfg(target_os = "macos")]
     pub(super) fn native_mode(&self) -> Option<Mode> {
-        if !self.videotoolbox {
-            return None;
-        }
         match self.submitted {
             None | Some(Pipeline::Bilinear) => Some(Mode::Direct),
             Some(Pipeline::Preset(SuperResolution::Apple)) => Some(Mode::Apple),
             Some(Pipeline::Spatial(target)) => Some(Mode::Spatial(target)),
+            Some(Pipeline::MetalFsr) => Some(Mode::Fsr),
+            Some(Pipeline::MetalFsrcnnx) => Some(Mode::General { quality: false }),
+            Some(Pipeline::MetalArtCnn) => Some(Mode::General { quality: true }),
             Some(Pipeline::MetalAnime4kS) => Some(Mode::Anime4kS),
             Some(Pipeline::MetalAnime4kM) => Some(Mode::Anime4kM),
             _ => None,
@@ -249,10 +233,6 @@ impl SuperResolutionState {
     }
 
     pub fn failed(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self.native_mode().is_some() {
-            return false;
-        }
         self.active() && self.shaders.as_ref().is_some_and(Shaders::drain_errors)
     }
 
@@ -279,7 +259,10 @@ impl SuperResolutionState {
                 _ => {}
             }
         }
-        if let Some(basic) = self.submitted.and_then(Pipeline::basic)
+        if let Some(basic) = self
+            .submitted
+            .filter(|pipeline| pipeline.uses_mpv())
+            .and_then(Pipeline::basic)
             && self.apply(mpv, Some(basic)).is_ok()
         {
             eprintln!("扩展超分着色器加载失败，已切换到 {}", basic.label());
@@ -292,7 +275,9 @@ impl SuperResolutionState {
         eprintln!("超分着色器加载失败（{}），已回退到原画", self.status.selected.label());
         self.status.state = EnhancementState::Failed;
         self.status.pipeline = None;
-        self.apply(mpv, None)?;
+        if self.active() {
+            self.apply(mpv, None)?;
+        }
         self.submitted = None;
         Ok(())
     }
@@ -310,13 +295,6 @@ impl SuperResolutionState {
             self.source = dimensions(mpv, "video-out-params/w", "video-out-params/h");
             if self.source.is_some() {
                 let info = crate::playback::diagnostics::video_info(mpv);
-                #[cfg(target_os = "macos")]
-                {
-                    self.videotoolbox = matches!(
-                        info.hardware_decoder,
-                        Some(media_core::playback::HardwareDecoder::Hardware(ref name)) if name == "videotoolbox"
-                    );
-                }
                 self.caps.range = info.color.dynamic_range;
                 self.caps.bit_depth = info.color.bit_depth;
                 self.caps.rgb = info.color.matrix.as_deref() == Some("rgb");
@@ -332,7 +310,7 @@ impl SuperResolutionState {
         }
         #[cfg(target_os = "macos")]
         {
-            self.caps.native_filters = self.videotoolbox && native && !self.basic_only;
+            self.caps.native_filters = native;
         }
         let (state, mut next) = self.caps.select(self.status.selected, self.source, size, limit);
         self.status.state = state;
@@ -369,12 +347,12 @@ impl SuperResolutionState {
         &mut self,
         mpv: &Mpv,
         size: [u32; 2],
-        direct_pq: bool,
         hdr_supported: bool,
     ) -> Result<([u32; 2], bool), String> {
         let hdr = if hdr_supported { self.hdr } else { HdrOutput::Off };
         let next = self.caps.presentation(hdr, self.submitted);
-        let pq = next.range == video_frame::VideoRange::Pq && !direct_pq;
+        let pq =
+            next.range == video_frame::VideoRange::Pq && self.caps.backend != FrameBackend::CoreVideo;
         let changed = next != self.presentation || pq != self.pq;
         if pq != self.pq {
             configure_color(mpv, pq)?;

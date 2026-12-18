@@ -1,13 +1,51 @@
 #include <metal_stdlib>
 using namespace metal;
 
-kernel void mirror(texture2d<float, access::read> input [[texture(0)]],
-                   texture2d<float, access::write> output [[texture(1)]],
-                   uint2 p [[thread_position_in_grid]]) {
-    output.write(input.read(uint2(input.get_width() - 1 - p.x, p.y)), p);
+uint2 source_pixel(uint2 p, uint2 size, uint2 transform) {
+    if (transform.y) p.x = size.x - 1 - p.x;
+    switch (transform.x) {
+        case 1: return uint2(p.y, size.x - 1 - p.x);
+        case 2: return size - 1 - p;
+        case 3: return uint2(size.y - 1 - p.y, p.x);
+        default: return p;
+    }
+}
+
+kernel void transform_plane(texture2d<float, access::read> input [[texture(0)]],
+                            texture2d<float, access::write> output [[texture(1)]],
+                            constant uint2 &transform [[buffer(0)]],
+                            uint2 p [[thread_position_in_grid]]) {
+    uint2 size(output.get_width(), output.get_height());
+    output.write(input.read(source_pixel(p, size, transform)), p);
 }
 
 constexpr sampler linear_filter(coord::normalized, address::clamp_to_edge, filter::linear);
+
+kernel void tone_map(texture2d<float> luma [[texture(0)]],
+                     texture2d<float> chroma [[texture(1)]],
+                     texture2d<float, access::write> out_uv [[texture(2)]],
+                     texture2d<float, access::write> out_y [[texture(3)]],
+                     constant uint2 &transform [[buffer(0)]],
+                     constant float4 *matrix [[buffer(1)]],
+                     constant float4 &params [[buffer(2)]],
+                     uint2 p [[thread_position_in_grid]]) {
+    uint2 size(out_y.get_width(), out_y.get_height());
+    uint2 q = source_pixel(p, size, transform);
+    float2 uv = (float2(q) + 0.5 - params.xy) / float2(luma.get_width(), luma.get_height());
+    float4 yuv = float4(luma.read(q).r, chroma.sample(linear_filter, uv).rg, 1);
+    float3 pq = saturate(float3(dot(matrix[0],yuv),dot(matrix[1],yuv),dot(matrix[2],yuv)));
+    float3 v = pow(pq, 32.0f/2523.0f);
+    float3 rgb = pow(max(v-0.8359375f,0.0f)/(18.8515625f-18.6875f*v),16384.0f/2610.0f)* (10000.0f/203.0f);
+    rgb = float3x3(float3(1.6605,-0.1246,-0.0182), float3(-0.5876,1.1329,-0.1006), float3(-0.0728,-0.0083,1.1187)) * rgb;
+    float peak = max(max(rgb.r, rgb.g), rgb.b);
+    if (peak > 0.75f) rgb *= (1.0f-0.25f/(1.0f+4.0f*(peak-0.75f)))/peak;
+    rgb = pow(saturate(rgb), 1.0f/2.4f);
+    float y = dot(rgb,float3(0.2126,0.7152,0.0722));
+    float2 cbcr = (rgb.br-y)/float2(1.8556,1.5748);
+    out_y.write(float4((params.z ? 1023*y : 64+876*y)*64/65535),p);
+    if ((p.x | p.y) % 2 == 0)
+        out_uv.write(float4((512+cbcr*(params.z ? 1023 : 896))*64/65535,0,0),p/2);
+}
 
 struct Regression {
     float3 sum;
@@ -208,4 +246,136 @@ kernel void restore_color(texture2d<float> luma [[texture(0)]],
         float2 pos = (float2(p) + 1.0) / float2(size) - params.xy / source;
         out_uv.write(chroma.sample(linear_filter,pos),dst / 2);
     }
+}
+
+kernel void luma_features(texture2d<float> luma [[texture(0)]],
+                          texture2d<half, access::write> output [[texture(1)]],
+                          constant half4 *weights [[buffer(0)]],
+                          constant uint &quality [[buffer(1)]],
+                          uint2 p [[thread_position_in_grid]]) {
+    int2 end = int2(luma.get_width(), luma.get_height()) - 1;
+    int n = quality ? 3 : 5;
+    half4 result = weights[0];
+    for (int i = 0; i < n*n; ++i) {
+        int2 offset = quality ? int2(i%n,i/n) : int2(i/n,i%n);
+        uint2 q = uint2(clamp(int2(p) + offset - n/2, int2(0), end));
+        result += weights[i+1] * half(luma.read(q).r);
+    }
+    output.write(result,p);
+}
+
+kernel void luma_layer(array<texture2d<half, access::read>,4> input [[texture(0)]],
+                       array<texture2d<half, access::read>,4> features [[texture(4)]],
+                       texture2d<half, access::write> output [[texture(8)]],
+                       constant half4 *weights [[buffer(0)]],
+                       constant uint3 &params [[buffer(1)]],
+                       uint2 p [[thread_position_in_grid]]) {
+    int2 end = int2(output.get_width(), output.get_height()) - 1;
+    bool art = params.x != 0;
+    uint layer = params.y;
+    bool residual = !art && layer == 5;
+    uint count = art ? 36 : residual ? 2 : 18;
+    half4 sum = weights[0];
+    for (uint i = 0; i < count; ++i) {
+        uint channel = art ? i / 9 : i % 2;
+        uint k = art ? i % 9 : i / 2;
+        int2 offset = art ? int2(k%3,k/3) : int2(k/3,k%3);
+        uint2 q = residual ? p : uint2(clamp(int2(p) + offset - 1, int2(0), end));
+        half4 x = input[channel].read(q);
+        if (art && layer == 6) x += features[channel].read(q);
+        constant half4 *w = weights + 1 + i * 4;
+        sum += half4x4(w[0], w[1], w[2], w[3]) * x;
+    }
+    if (residual) sum += features[params.z].read(p);
+    if (art && layer <= 4) sum = max(sum, 0.0h);
+    if (!art && layer < 6) sum = max(sum, 0.0h) + weights[1 + count*4] * min(sum, 0.0h);
+    output.write(sum,p);
+}
+
+kernel void luma_output(texture2d<float> luma [[texture(0)]],
+                        texture2d<float> chroma [[texture(1)]],
+                        texture2d<half, access::read> input [[texture(2)]],
+                        texture2d<float, access::write> out_y [[texture(3)]],
+                        texture2d<float, access::write> out_uv [[texture(4)]],
+                        constant float4 &params [[buffer(0)]],
+                        uint2 p [[thread_position_in_grid]]) {
+    float2 uv = chroma_from_luma(luma, chroma, p, params.xy, luma.read(p).r);
+    uint2 dst = p;
+    if (params.z) dst.x = luma.get_width()-1-p.x;
+    out_uv.write(float4(uv,0,1),dst);
+    float4 y = float4(input.read(p));
+    for (uint i = 0; i < 4; i++) {
+        uint2 offset(i & 1, i >> 1);
+        if (!params.w) offset = offset.yx;
+        if (params.z) offset.x ^= 1;
+        out_y.write(float4(saturate(y[i])),dst*2+offset);
+    }
+}
+
+kernel void easu(texture2d<float> luma [[texture(0)]],
+                 texture2d<float> chroma [[texture(1)]],
+                 texture2d<float, access::write> out_uv [[texture(2)]],
+                 texture2d<float, access::write> out_y [[texture(3)]],
+                 constant float4 &params [[buffer(0)]],
+                 uint2 p [[thread_position_in_grid]]) {
+    uint2 size(out_y.get_width(),out_y.get_height());
+    int2 source(luma.get_width(),luma.get_height());
+    float2 pos = (float2(p)+0.5)*float2(source)/float2(size)-0.5;
+    float2 f = fract(pos);
+    float samples[16];
+    for (int i=0; i<16; i++) {
+        int2 q = int2(floor(pos)) + int2(i%4,i/4)-1;
+        samples[i] = luma.read(uint2(clamp(q,int2(0),source-1))).r;
+    }
+    float2 dir = 0;
+    float strength = 0, low = 1, high = 0;
+    for (int j=0; j<4; j++) {
+        int i = 5+j%2+4*(j/2);
+        float w = (j%2 ? f.x : 1-f.x)*(j/2 ? f.y : 1-f.y);
+        float2 a(samples[i-1],samples[i-4]), b(samples[i+1],samples[i+4]);
+        float2 span = max(abs(a-samples[i]),abs(b-samples[i]));
+        dir += w*(b-a);
+        float2 edge = saturate(abs(b-a)/max(span,1e-8f));
+        strength += w*dot(edge,edge);
+        low = min(low,samples[i]);
+        high = max(high,samples[i]);
+    }
+    dir = dot(dir,dir)<1.0f/32768 ? float2(1,0) : normalize(dir);
+    strength *= 0.25f*strength;
+    float2 scale = mix(float2(1),float2(1/max(abs(dir.x),abs(dir.y)),0.5),strength);
+    float lobe = 0.5f-0.29f*strength;
+    float sum = 0, total = 0;
+    for (int i=0; i<16; i++) {
+        if ((i%4==0 || i%4==3) && (i<4 || i>=12)) continue;
+        float2 delta = float2(i%4,i/4)-1-f;
+        float2 v = scale*float2(dot(delta,dir),dot(delta,float2(-dir.y,dir.x)));
+        float d = min(dot(v,v),1/lobe);
+        float a = 0.4f*d-1, b = lobe*d-1;
+        float weight = (1.5625f*a*a-0.5625f)*b*b;
+        total += weight;
+        sum += weight*samples[i];
+    }
+    uint2 dst = p;
+    if (params.z) dst.x = size.x-1-p.x;
+    out_y.write(float4(clamp(sum/total,low,high)),dst);
+    if ((p.x|p.y)%2==0)
+        out_uv.write(chroma.sample(linear_filter,(float2(p)+1)/float2(size)-params.xy/float2(source)),dst/2);
+}
+
+kernel void rcas(texture2d<float> input [[texture(0)]],
+                 texture2d<float, access::write> output [[texture(1)]],
+                 uint2 p [[thread_position_in_grid]]) {
+    int2 end(input.get_width()-1,input.get_height()-1);
+    float center = input.read(p).r;
+    float low = 1, high = 0, sum = 0;
+    for (int i=0; i<4; i++) {
+        int2 step = i%2 ? int2(1,0) : int2(0,1);
+        int2 q = clamp(int2(p)+(i<2 ? step : -step),int2(0),end);
+        float y = input.read(uint2(q)).r;
+        low = min(low,y);
+        high = max(high,y);
+        sum += y;
+    }
+    float lobe = -0.25f*min(0.1875f,min(min(low,center)/max(4*high,1e-8f),(1-high)/max(4-4*low,1e-8f)));
+    output.write(float4((center+lobe*sum)/(1+4*lobe)),p);
 }
