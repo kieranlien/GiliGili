@@ -3563,14 +3563,12 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/mengdehong/gpui.git?rev=9277af4472741964200903a07d8af9492d237951#9277af4472741964200903a07d8af9492d237951"
 dependencies = [
  "anyhow",
  "ash",
  "bytemuck",
  "cosmic-text",
  "etagere",
- "glow 0.18.0",
  "gpui",
  "gpui_util",
  "gpui_video_frame",
@@ -3640,7 +3638,6 @@ dependencies = [
 [[package]]
 name = "gpui_video_frame"
 version = "0.3.0"
-source = "git+https://github.com/mengdehong/gpui.git?rev=9277af4472741964200903a07d8af9492d237951#9277af4472741964200903a07d8af9492d237951"
 dependencies = [
  "drm-fourcc",
  "image",

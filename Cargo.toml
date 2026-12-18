@@ -296,3 +296,7 @@ opt-level = "z"
 
 [profile.dist.package.ui-settings]
 opt-level = "z"
+
+[patch."https://github.com/mengdehong/gpui.git"]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+gpui_video_frame = { path = "vendor/gpui_video_frame" }

@@ -36,9 +36,33 @@ fn gpui_and_video_frames_share_one_pinned_revision() -> Result<()> {
             continue;
         }
         assert!(seen.insert(name), "Multiple copies of {name} in Cargo.lock");
-        assert_eq!(package["source"].as_str(), Some(source.as_str()), "{name}");
+        if name == "gpui_video_frame" {
+            let path = manifest["patch"][git][name]["path"]
+                .as_str()
+                .context("Missing video frame patch")?;
+            let local = read(Path::new(path).join("Cargo.toml"))?;
+            assert!(package.get("source").is_none());
+            assert_eq!(local["package"]["version"], package["version"]);
+        } else if name == "gpui_renderer_wgpu" {
+            let path = manifest["patch"][git][name]["path"]
+                .as_str()
+                .context("Missing renderer")?;
+            let renderer = read(Path::new(path).join("Cargo.toml"))?;
+            assert!(package.get("source").is_none());
+            assert_eq!(renderer["package"]["version"], package["version"]);
+            for dep in ["gpui", "gpui_util"] {
+                assert_eq!(renderer["dependencies"][dep], *runtime);
+            }
+            assert_eq!(
+                renderer["target"]["cfg(target_os = \"linux\")"]["dependencies"]["video-frame"],
+                *frame
+            );
+        } else {
+            assert_eq!(package["source"].as_str(), Some(source.as_str()), "{name}");
+        }
     }
     assert!(seen.contains("gpui"));
+    assert!(seen.contains("gpui_renderer_wgpu"));
     assert!(seen.contains(frame["package"].as_str().context("Missing shared frame package")?));
     Ok(())
 }

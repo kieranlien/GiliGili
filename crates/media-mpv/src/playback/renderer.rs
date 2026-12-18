@@ -247,7 +247,7 @@ impl<'mpv> Renderer<'mpv> {
             return Ok(frame);
         }
         #[cfg(target_os = "linux")]
-        if matches!(&frame, Some(Frame::Shared(SharedFrame::DmaBuf(_)))) {
+        if matches!(&frame, Some(Frame::Shared(_))) {
             return Ok(frame);
         }
         #[cfg(target_os = "macos")]
@@ -380,7 +380,18 @@ impl<'mpv> Renderer<'mpv> {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             Output::Gpu(renderer) => {
                 #[cfg(target_os = "linux")]
-                let SharedFrame::DmaBuf(frame) = _frame;
+                let frame = match _frame {
+                    SharedFrame::DmaBuf(frame) => frame,
+                    SharedFrame::Decoded(frame) => {
+                        let image = frame.source.capture(frame.yuv, frame.output)?;
+                        if !frame.mirrored {
+                            return Ok(image);
+                        }
+                        let mut data = image.into_bgra();
+                        image::imageops::flip_horizontal_in_place(&mut data);
+                        return Ok(BgraImage::from_bgra(data));
+                    }
+                };
                 #[cfg(target_os = "windows")]
                 let SharedFrame::D3d11(frame) = _frame;
                 renderer.capture(frame)
