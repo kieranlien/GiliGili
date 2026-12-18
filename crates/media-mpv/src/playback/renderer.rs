@@ -1,5 +1,7 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod color;
 #[cfg(target_os = "linux")]
-mod gpu;
+mod vulkan;
 #[cfg(target_os = "macos")]
 mod macos;
 mod super_resolution;
@@ -24,7 +26,7 @@ use super::software::SoftwareRenderer;
 use super::wake::Wake;
 use super_resolution::SuperResolutionState;
 #[cfg(target_os = "linux")]
-use gpu::GpuRenderer as NativeRenderer;
+use vulkan::NativeRenderer;
 #[cfg(target_os = "macos")]
 use macos::NativeRenderer;
 #[cfg(target_os = "windows")]
@@ -112,6 +114,12 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn set_hardware_decode(&mut self, mode: HardwareDecode) -> Result<(), String> {
+        #[cfg(all(feature = "playback-test", target_os = "linux"))]
+        let mode = if std::env::var_os("GILIGILI_TEST_SOFTWARE").is_some() {
+            HardwareDecode::Off
+        } else {
+            mode
+        };
         let value = match mode {
             HardwareDecode::Off => "no",
             HardwareDecode::Auto if self.has_gpu_output() => {
@@ -228,7 +236,18 @@ impl<'mpv> Renderer<'mpv> {
                         }
                         Ok(frame)
                     }
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
+                    {
+                        renderer.frame(
+                            size,
+                            rotation,
+                            mirrored,
+                            sr.presentation,
+                            sr.status.pipeline.is_none() && !rotated && !sr.presentation.sharpen,
+                            sr.native_pq() && backend == FrameBackend::DmaBuf,
+                        )
+                    }
+                    #[cfg(target_os = "windows")]
                     renderer.frame(size, rotation, mirrored, sr.presentation)
                 };
                 let result = render(sr, changed);

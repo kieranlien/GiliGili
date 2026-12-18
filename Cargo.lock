@@ -2618,18 +2618,6 @@ dependencies = [
 
 [[package]]
 name = "glow"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29038e1c483364cc6bb3cf78feee1816002e127c331a1eec55a4d202b9e1adb5"
-dependencies = [
- "js-sys",
- "slotmap",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "glow"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "263218b0ba2b0715c3370fb04674f5f8aa331594b521c94ff0a8e4a8472d1386"
@@ -4560,6 +4548,8 @@ dependencies = [
 [[package]]
 name = "khronos-egl"
 version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
 dependencies = [
  "libc",
  "libloading",
@@ -4979,11 +4969,9 @@ dependencies = [
  "cc",
  "dirs 5.0.1",
  "gbm",
- "glow 0.17.0",
  "gpui_video_frame",
  "half",
  "image",
- "khronos-egl",
  "libmpv2",
  "libmpv2-sys",
  "media-core",
@@ -9521,7 +9509,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "cfg_aliases",
- "glow 0.18.0",
+ "glow",
  "glutin_wgl_sys",
  "gpu-allocator",
  "hashbrown 0.17.2",

@@ -3,10 +3,7 @@ use std::{ffi::c_void, ptr::NonNull, sync::Arc};
 use libmpv2_sys::mpv_render_context;
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::*;
-use video_frame::{
-    ImportFeedback,
-    macos::{Color, Frame, Hdr10, Matrix, Primaries, Range, Transfer},
-};
+use video_frame::{ImportFeedback, macos::Frame};
 
 use super::{super::RenderContext, metal::Pool};
 
@@ -20,17 +17,7 @@ struct NativeFrame {
     format: u32,
     pts: f64,
     generation: u64,
-    primaries: u32,
-    transfer: u32,
-    matrix: u32,
-    range: u32,
-    chroma_x: f32,
-    chroma_y: f32,
-    mastering_primaries: [f32; 8],
-    min_luma: f32,
-    max_luma: f32,
-    max_cll: f32,
-    max_fall: f32,
+    description: super::super::color::Description,
 }
 
 type Sink = unsafe extern "C" fn(*mut c_void, *const NativeFrame) -> bool;
@@ -99,7 +86,7 @@ impl NativeFrame {
         if !self.pts.is_finite() || self.pts <= i64::MIN as f64 {
             return Err("视频帧时间戳无效".into());
         }
-        let color = self.color().ok_or("CoreVideo 不支持当前色彩空间")?;
+        let color = self.description.color().ok_or("CoreVideo 不支持当前色彩空间")?;
         let buffer = if let Some(buffer) = NonNull::new(self.buffer) {
             unsafe { CFRetained::retain(buffer) }
         } else {
@@ -158,57 +145,6 @@ impl NativeFrame {
             }
         }
         Ok(())
-    }
-
-    fn color(&self) -> Option<Color> {
-        if ![self.chroma_x, self.chroma_y]
-            .into_iter()
-            .all(|offset| (-0.5..=0.5).contains(&offset))
-        {
-            return None;
-        }
-        let primaries = match self.primaries {
-            1 => Primaries::Bt709,
-            2 => Primaries::Bt2020,
-            3 => Primaries::Bt601_525,
-            4 => Primaries::Bt601_625,
-            _ => return None,
-        };
-        let transfer = match self.transfer {
-            1 => Transfer::Bt1886,
-            2 => Transfer::Pq,
-            3 => Transfer::Srgb,
-            4 => Transfer::Gamma22,
-            _ => return None,
-        };
-        let matrix = match self.matrix {
-            1 => Matrix::Bt709,
-            2 => Matrix::Bt2020,
-            3 => Matrix::Bt601,
-            _ => return None,
-        };
-        if transfer == Transfer::Pq && (matrix != Matrix::Bt2020 || primaries != Primaries::Bt2020) {
-            return None;
-        }
-        let range = match self.range {
-            1 => Range::Limited,
-            2 => Range::Full,
-            _ => return None,
-        };
-        Some(Color {
-            primaries,
-            transfer,
-            matrix,
-            range,
-            chroma_offset: [self.chroma_x, self.chroma_y],
-            hdr: Hdr10 {
-                mastering_primaries: self.mastering_primaries,
-                min_luma: self.min_luma,
-                max_luma: self.max_luma,
-                max_cll: self.max_cll,
-                max_fall: self.max_fall,
-            },
-        })
     }
 }
 

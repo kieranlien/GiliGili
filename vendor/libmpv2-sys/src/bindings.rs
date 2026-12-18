@@ -1,7 +1,6 @@
 use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 
 pub const MPV_ENABLE_DEPRECATED: u32 = 1;
-pub const MPV_RENDER_API_TYPE_OPENGL: &[u8; 7] = b"opengl\0";
 pub const MPV_RENDER_API_TYPE_SW: &[u8; 3] = b"sw\0";
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -300,8 +299,6 @@ pub struct mpv_render_context {
 }
 pub const mpv_render_param_type_MPV_RENDER_PARAM_INVALID: mpv_render_param_type = 0;
 pub const mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE: mpv_render_param_type = 1;
-pub const mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: mpv_render_param_type = 2;
-pub const mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO: mpv_render_param_type = 3;
 pub const mpv_render_param_type_MPV_RENDER_PARAM_FLIP_Y: mpv_render_param_type = 4;
 pub const mpv_render_param_type_MPV_RENDER_PARAM_DEPTH: mpv_render_param_type = 5;
 pub const mpv_render_param_type_MPV_RENDER_PARAM_ICC_PROFILE: mpv_render_param_type = 6;
@@ -358,106 +355,6 @@ pub type mpv_render_update_fn = Option<unsafe extern "C" fn(cb_ctx: *mut c_void)
 pub const mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME: mpv_render_update_flag = 1;
 pub type mpv_render_update_flag = c_uint;
 pub use self::mpv_render_update_flag as mpv_render_context_flag;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mpv_opengl_init_params {
-    pub get_proc_address:
-        Option<unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void>,
-    pub get_proc_address_ctx: *mut c_void,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of mpv_opengl_init_params"][::std::mem::size_of::<mpv_opengl_init_params>() - 16usize];
-    ["Alignment of mpv_opengl_init_params"][::std::mem::align_of::<mpv_opengl_init_params>() - 8usize];
-    ["Offset of field: mpv_opengl_init_params::get_proc_address"]
-        [::std::mem::offset_of!(mpv_opengl_init_params, get_proc_address) - 0usize];
-    ["Offset of field: mpv_opengl_init_params::get_proc_address_ctx"]
-        [::std::mem::offset_of!(mpv_opengl_init_params, get_proc_address_ctx) - 8usize];
-};
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mpv_opengl_fbo {
-    pub fbo: c_int,
-    pub w: c_int,
-    pub h: c_int,
-    pub internal_format: c_int,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of mpv_opengl_fbo"][::std::mem::size_of::<mpv_opengl_fbo>() - 16usize];
-    ["Alignment of mpv_opengl_fbo"][::std::mem::align_of::<mpv_opengl_fbo>() - 4usize];
-    ["Offset of field: mpv_opengl_fbo::fbo"][::std::mem::offset_of!(mpv_opengl_fbo, fbo) - 0usize];
-    ["Offset of field: mpv_opengl_fbo::w"][::std::mem::offset_of!(mpv_opengl_fbo, w) - 4usize];
-    ["Offset of field: mpv_opengl_fbo::h"][::std::mem::offset_of!(mpv_opengl_fbo, h) - 8usize];
-    ["Offset of field: mpv_opengl_fbo::internal_format"]
-        [::std::mem::offset_of!(mpv_opengl_fbo, internal_format) - 12usize];
-};
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mpv_opengl_drm_params {
-    pub fd: c_int,
-    pub crtc_id: c_int,
-    pub connector_id: c_int,
-    pub atomic_request_ptr: *mut *mut _drmModeAtomicReq,
-    pub render_fd: c_int,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of mpv_opengl_drm_params"][::std::mem::size_of::<mpv_opengl_drm_params>() - 32usize];
-    ["Alignment of mpv_opengl_drm_params"][::std::mem::align_of::<mpv_opengl_drm_params>() - 8usize];
-    ["Offset of field: mpv_opengl_drm_params::fd"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params, fd) - 0usize];
-    ["Offset of field: mpv_opengl_drm_params::crtc_id"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params, crtc_id) - 4usize];
-    ["Offset of field: mpv_opengl_drm_params::connector_id"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params, connector_id) - 8usize];
-    ["Offset of field: mpv_opengl_drm_params::atomic_request_ptr"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params, atomic_request_ptr) - 16usize];
-    ["Offset of field: mpv_opengl_drm_params::render_fd"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params, render_fd) - 24usize];
-};
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mpv_opengl_drm_draw_surface_size {
-    pub width: c_int,
-    pub height: c_int,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of mpv_opengl_drm_draw_surface_size"]
-        [::std::mem::size_of::<mpv_opengl_drm_draw_surface_size>() - 8usize];
-    ["Alignment of mpv_opengl_drm_draw_surface_size"]
-        [::std::mem::align_of::<mpv_opengl_drm_draw_surface_size>() - 4usize];
-    ["Offset of field: mpv_opengl_drm_draw_surface_size::width"]
-        [::std::mem::offset_of!(mpv_opengl_drm_draw_surface_size, width) - 0usize];
-    ["Offset of field: mpv_opengl_drm_draw_surface_size::height"]
-        [::std::mem::offset_of!(mpv_opengl_drm_draw_surface_size, height) - 4usize];
-};
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mpv_opengl_drm_params_v2 {
-    pub fd: c_int,
-    pub crtc_id: c_int,
-    pub connector_id: c_int,
-    pub atomic_request_ptr: *mut *mut _drmModeAtomicReq,
-    pub render_fd: c_int,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of mpv_opengl_drm_params_v2"][::std::mem::size_of::<mpv_opengl_drm_params_v2>() - 32usize];
-    ["Alignment of mpv_opengl_drm_params_v2"]
-        [::std::mem::align_of::<mpv_opengl_drm_params_v2>() - 8usize];
-    ["Offset of field: mpv_opengl_drm_params_v2::fd"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params_v2, fd) - 0usize];
-    ["Offset of field: mpv_opengl_drm_params_v2::crtc_id"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params_v2, crtc_id) - 4usize];
-    ["Offset of field: mpv_opengl_drm_params_v2::connector_id"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params_v2, connector_id) - 8usize];
-    ["Offset of field: mpv_opengl_drm_params_v2::atomic_request_ptr"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params_v2, atomic_request_ptr) - 16usize];
-    ["Offset of field: mpv_opengl_drm_params_v2::render_fd"]
-        [::std::mem::offset_of!(mpv_opengl_drm_params_v2, render_fd) - 24usize];
-};
 pub type mpv_stream_cb_read_fn =
     Option<unsafe extern "C" fn(cookie: *mut c_void, buf: *mut c_char, nbytes: u64) -> i64>;
 pub type mpv_stream_cb_seek_fn = Option<unsafe extern "C" fn(cookie: *mut c_void, offset: i64) -> i64>;

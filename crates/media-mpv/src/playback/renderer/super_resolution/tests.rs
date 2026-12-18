@@ -694,3 +694,73 @@ fn software_ten_bit_keeps_precision_in_corevideo() {
         thread::sleep(Duration::from_millis(1));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Vulkan DMA-BUF"]
+fn linux_filters_switch_between_decoded_and_processed_without_changing_levels() {
+    use media_core::playback::{SharedFrame, Target};
+    use video_frame::{linux::Source, yuv::Planes};
+    for (format, depth) in [("420jpeg", Planes::EightBit), ("420p10", Planes::TenBit)] {
+        let mut file = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
+        writeln!(file, "YUV4MPEG2 W128 H64 F24:1 Ip A1:1 C{format}").unwrap();
+        for _ in 0..2 {
+            file.write_all(b"FRAME\n").unwrap();
+            for row in 0..96 {
+                for x in 0..128 {
+                    let code = if row >= 64 {
+                        128u8
+                    } else if x < 64 {
+                        48
+                    } else {
+                        192
+                    };
+                    if depth == Planes::EightBit {
+                        file.write_all(&[code]).unwrap();
+                    } else {
+                        file.write_all(&(u16::from(code) << 2).to_le_bytes()).unwrap();
+                    }
+                }
+            }
+        }
+        let target = Target::DmaBuf(video_frame::linux::Target {
+            render_node: "/dev/dri/renderD128".into(),
+            hdr: false,
+        });
+        let mpv = player();
+        let mut renderer =
+            Renderer::new(&mpv, HardwareDecode::Off, SuperResolution::Off, Some(&target)).unwrap();
+        load(&mpv, file.path());
+        let mut levels = None;
+        for mode in [SuperResolution::Off, SuperResolution::Fsr, SuperResolution::Off] {
+            renderer.set_super_resolution(mode);
+            renderer.redraw();
+            let start = Instant::now();
+            let frame = loop {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                if let Some(Frame::Shared(frame)) =
+                    renderer.frame(Some([128, 64]), 0, [256, 128], false).unwrap()
+                {
+                    break frame;
+                }
+                thread::sleep(Duration::from_millis(1));
+            };
+            match &frame {
+                SharedFrame::Decoded(f) => {
+                    assert_eq!(mode, SuperResolution::Off);
+                    assert_eq!(f.yuv.planes, depth);
+                    assert!(matches!(f.source.planes(), Some(Source::Software(_))));
+                }
+                SharedFrame::DmaBuf(_) => assert_eq!(mode, SuperResolution::Fsr),
+            }
+            let image = renderer.capture(&frame).unwrap().into_bgra();
+            let samples = [image[(12, 12)][1], image[(image.width() - 12, 12)][1]];
+            assert!(samples[0] < 60 && samples[1] > 180, "{samples:?}");
+            let expected = *levels.get_or_insert(samples);
+            assert!(
+                samples.into_iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3),
+                "{samples:?} vs {expected:?}"
+            );
+        }
+    }
+}

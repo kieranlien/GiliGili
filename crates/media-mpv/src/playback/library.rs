@@ -33,13 +33,29 @@ fn library_path() -> io::Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn library_path() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let directory = exe.parent().ok_or_else(|| io::Error::other("无法定位应用目录"))?;
     if let Some(app) = std::env::var_os("APPDIR").map(PathBuf::from)
         && app.is_absolute()
-        && std::env::current_exe()?.parent() == Some(app.join("usr/bin").as_path())
+        && directory == app.join("usr/bin")
     {
         return Ok(app.join("usr/lib/libmpv.so.2"));
     }
-    Ok(PathBuf::from("libmpv.so.2"))
+    if directory == std::path::Path::new("/app/bin") {
+        return Ok("/app/lib/libmpv.so.2".into());
+    }
+    if directory == std::path::Path::new("/usr/bin") {
+        return Ok("/usr/lib/giligili/libmpv.so.2".into());
+    }
+    if let Some(dir) = std::env::var_os("MPV_DIR").filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(dir).join("libmpv.so.2"));
+    }
+    if let Some(path) = std::env::var_os("GILIGILI_PATCHED_LIBMPV").filter(|s| !s.is_empty()) {
+        return Ok(path.into());
+    }
+    option_env!("GILIGILI_BUILT_LIBMPV")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("未找到 Vulkan 版 libmpv，请检查构建日志或设置 MPV_DIR"))
 }
 
 #[cfg(target_os = "macos")]

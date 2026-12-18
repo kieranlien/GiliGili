@@ -30,7 +30,6 @@ flate2 = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 gio = "0.22.11"
 gio-unix = "0.22.11"
-glow = "0.17"
 gpui = "=0.3.0"
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit.git", rev = "9c586e3a6ee147841a75aed97a33dcc8f47a870f" }
 gpui_platform_linux = { version = "=0.3.0", default-features = false }
@@ -48,9 +47,8 @@ if-addrs = "0.15"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 interprocess = { version = "2.4.11", features = ["tokio"] }
 jpeg-decoder = { version = "0.3.2", default-features = false }
-khronos-egl = { version = "6", features = ["dynamic"] }
 ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
-libmpv2 = "7.0.1"
+libmpv2 = { version = "7.0.1", default-features = false }
 libmpv2-sys = "4.0.1"
 libwebp-sys = "0.14.5"
 markup5ever_rcdom = "0.3"
@@ -181,7 +179,6 @@ gpui_refineable = { git = "https://github.com/mengdehong/gpui.git", rev = "9277a
 gpui_shared_string = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
 gpui_sum_tree = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
 gpui_util = { git = "https://github.com/mengdehong/gpui.git", rev = "9277af4472741964200903a07d8af9492d237951" }
-khronos-egl = { path = "vendor/khronos-egl" }
 png = { git = "https://github.com/image-rs/image-png.git", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
 
 [patch."https://github.com/longbridge/gpui-kit.git"]

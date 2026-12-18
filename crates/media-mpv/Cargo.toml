@@ -38,8 +38,6 @@ video-frame.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gbm = { version = "0.18", default-features = false }
-glow.workspace = true
-khronos-egl.workspace = true
 video-frame.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -63,7 +61,7 @@ zip.workspace = true
 [build-dependencies]
 cc = "1"
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.build-dependencies]
 anyhow = "1"
 sha2.workspace = true
 tempfile.workspace = true

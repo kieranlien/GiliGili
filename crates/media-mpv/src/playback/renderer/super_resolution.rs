@@ -335,7 +335,7 @@ impl SuperResolutionState {
         Ok(true)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) fn native_pq(&self) -> bool {
         matches!(
             self.caps.range,
@@ -353,6 +353,8 @@ impl SuperResolutionState {
         let next = self.caps.presentation(hdr, self.submitted);
         let pq =
             next.range == video_frame::VideoRange::Pq && self.caps.backend != FrameBackend::CoreVideo;
+        #[cfg(target_os = "linux")]
+        let pq = pq || (self.native_pq() && self.caps.backend == FrameBackend::DmaBuf);
         let changed = next != self.presentation || pq != self.pq;
         if pq != self.pq {
             configure_color(mpv, pq)?;

@@ -1,11 +1,16 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "../../tools/xtask/src/mpv.rs"]
 mod mpv;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "../../tools/xtask/src/process.rs"]
 mod process;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        prepare_mpv();
+        return Ok(());
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return Ok(());
     }
@@ -40,12 +45,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn prepare_mpv() {
     use std::env;
 
     println!("cargo:rerun-if-changed={}", mpv::BUILD);
-    println!("cargo:rerun-if-changed={}", mpv::PATCH);
+    if cfg!(target_os = "linux") {
+        for source in mpv::LINUX_SOURCES {
+            println!("cargo:rerun-if-changed={source}");
+        }
+        println!("cargo:rerun-if-env-changed=MPV_DIR");
+        if std::env::var_os("MPV_DIR").is_some_and(|dir| !dir.is_empty()) {
+            return;
+        }
+    } else {
+        println!("cargo:rerun-if-changed={}", mpv::PATCH);
+    }
     for name in [
         "GILIGILI_PATCHED_LIBMPV",
         "GILIGILI_MPV_SOURCE",
@@ -54,7 +69,7 @@ fn prepare_mpv() {
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    if env::var_os("GILIGILI_TEST_STOCK_LIBMPV").is_some()
+    if (cfg!(target_os = "macos") && env::var_os("GILIGILI_TEST_STOCK_LIBMPV").is_some())
         || env::var_os("HOST") != env::var_os("TARGET")
     {
         return;
@@ -63,13 +78,16 @@ fn prepare_mpv() {
         Ok(path) => {
             println!("cargo:rustc-env=GILIGILI_BUILT_LIBMPV={}", path.display());
         }
+        Err(error) if cfg!(target_os = "linux") => {
+            println!("cargo:warning=无法准备 Vulkan 版 libmpv（{error}），播放需要设置 MPV_DIR")
+        }
         Err(error) => {
             println!("cargo:warning=无法准备补丁版 libmpv（{error}），开发版将尝试备用库");
         }
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn development_library() -> anyhow::Result<std::path::PathBuf> {
     match mpv::configured_library() {
         Ok(Some(path)) => {
