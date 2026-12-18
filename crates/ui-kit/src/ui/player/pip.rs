@@ -1571,7 +1571,7 @@ mod tests {
     #[test]
     fn pip_exit_survives_redraw_after_button_click() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(|cx| gpui_kit::init(cx));
+        app.update(gpui_kit::init);
         let (picture, cx) = app.add_window_view(|_, _| Picture { hovered: false, clicked: false });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();

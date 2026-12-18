@@ -849,7 +849,7 @@ impl DetailView {
                     duration: status.duration,
                     picture,
                     seek_revision: status.seek_revision,
-                    interaction: interaction.map(|owner| Self::danmaku_interaction(owner)),
+                    interaction: interaction.map(Self::danmaku_interaction),
                     mask: state.avoid_subjects().then(|| VideoMask {
                         segments: state.mask.segments(),
                         rotation: self.video_options().rotation,
