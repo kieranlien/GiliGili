@@ -41,7 +41,6 @@ impl DetailView {
         media_track.suspend();
         *quality_switch = None;
         player.send(Command::Suspend);
-        self.media.reset_quality_monitor();
         self.watched.break_continuity();
         self.detach_player_surface(Some(window), cx);
         self.danmaku.clear_overlay(cx);

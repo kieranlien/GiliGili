@@ -12,9 +12,7 @@ use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
 pub use preview::{VideoPreview, PreviewTarget, PreviewProgress};
-pub use quality::{
-    AudioQualityPreference, LiveQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference,
-};
+pub use quality::{AudioQualityPreference, LiveQualityPreference, VideoQualityPreference};
 pub use routes::is_pcdn_host;
 pub(crate) use routes::RouteHistory;
 use routes::{RecentRoutes, RouteOrder};
@@ -757,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_starts_highest_and_steps_down_distinct_qualities() {
+    fn automatic_selects_highest_quality_with_preferred_codec() {
         let catalog = StreamCatalog {
             video: [
                 (80, Some(Codec::Hevc)),

@@ -1514,7 +1514,6 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_player_input(cx);
-        self.media.reset_quality_monitor();
         if self.media.audio_only {
             self.danmaku.release_overlay(cx);
         } else if self.playback_kind().supports_danmaku_controls() {
@@ -1966,6 +1965,11 @@ impl DetailView {
         }
         let previewing = self.previewing_segment();
         let trial = self.media.is_preview();
+        if let Some(status) = update.status.as_ref().filter(|s| matches!(s.phase, Phase::Failed(_)))
+            && self.fallback_quality(status, window, cx)
+        {
+            return;
+        }
         let retry = update
             .status
             .as_ref()
@@ -2151,7 +2155,6 @@ impl DetailView {
                 self.media_episode_neighbors(),
             );
         }
-        self.watch_automatic_quality(window, cx);
         let seeking = self.seek_revision != seek_before;
         let controls_changed = first_frame
             || transport_changed
@@ -2189,7 +2192,6 @@ impl DetailView {
             SliderEvent::Change(SliderValue::Single(value)) => {
                 self.playback_scroll.seek_origin = None;
                 *progress = Progress::Dragging(f64::from(*value) * status.duration);
-                self.media.reset_quality_monitor();
                 self.cancel_segment_preview();
                 self.moving_segment_position();
             }
@@ -2236,7 +2238,6 @@ impl DetailView {
                     cx.notify();
                 }
                 Phase::Playing | Phase::Paused | Phase::Buffering => {
-                    self.media.reset_quality_monitor();
                     player.send(Command::TogglePause);
                 }
                 _ => {}
@@ -2260,7 +2261,6 @@ impl DetailView {
                 if let Playback::Active { status, player, .. } = &self.playback
                     && matches!(status.phase, Phase::Loading | Phase::Playing | Phase::Buffering)
                 {
-                    self.media.reset_quality_monitor();
                     player.send(Command::SetPaused(true));
                 }
                 return;
@@ -2282,7 +2282,6 @@ impl DetailView {
             MediaCommand::Play => player.send(Command::SetPaused(false)),
             MediaCommand::Pause => {
                 self.paused_while_hidden = false;
-                self.media.reset_quality_monitor();
                 player.send(Command::SetPaused(true));
             }
             MediaCommand::Toggle => {
@@ -2435,7 +2434,6 @@ impl DetailView {
             self.seek_revision += 1;
             let revision = self.seek_revision;
             *progress = Progress::Seeking { position, revision };
-            self.media.reset_quality_monitor();
             player.send(Command::SeekTo { position, revision });
             return Some(position);
         }
