@@ -62,7 +62,28 @@ impl Sample {
     }
 }
 
+pub struct ControlSample {
+    pub timeline: gpui_kit::Bounds<gpui_kit::Pixels>,
+    pub shown: bool,
+    pub holding: bool,
+    pub dragging: bool,
+    pub revision: u64,
+}
+
 impl DetailView {
+    pub fn sample_controls(&self, window: &Window, cx: &gpui_kit::App) -> ControlSample {
+        ControlSample {
+            timeline: self.slider.read(cx).bounds(),
+            shown: self.controls_shown(window),
+            holding: self.speed_hold.applied(),
+            dragging: matches!(
+                self.playback,
+                Playback::Active { progress: super::Progress::Dragging(_), .. }
+            ),
+            revision: self.seek_revision,
+        }
+    }
+
     pub fn begin_sample(
         &mut self,
         step: Step,

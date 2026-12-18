@@ -30,6 +30,9 @@ async fn measure(
         Input::Controls(path) => {
             let detail = open_file(&main, path, cx)?;
             check_controls(&detail, cx).await?;
+            if std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_some() {
+                check_touch(&detail, cx).await?;
+            }
             #[cfg(target_os = "macos")]
             if let Some(root) = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
                 check_picture(PathBuf::from(root), cx).await?;
@@ -76,7 +79,9 @@ pub fn run(
     report: impl Fn(Sample) -> bool + 'static,
 ) {
     let backend = move |_: app_core::Application| backend;
-    crate::run_with(local, backend, connect, true, move |window, cx| {
+    let background =
+        !matches!(input, Input::Controls(_)) || std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_none();
+    crate::run_with(local, backend, connect, background, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             if let Err(error) = measure(main, input, cx, report).await {
                 eprintln!("播放测试中止，{error:#}");
@@ -208,6 +213,121 @@ async fn check_controls(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_ki
         start = Instant::now();
         key(PLAYBACK_SPACE, cx)?;
     }
+}
+
+async fn check_touch(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
+    use gpui::{TouchEvent, TouchId, TouchPhase::*, PlatformInput, px, point};
+    let sample = |cx: &mut AsyncWindowContext| {
+        detail.update_in(cx, |view, window, cx| view.sample_controls(window, cx))
+    };
+    let send = |id, phase, position, cx: &mut AsyncWindowContext| {
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::Touch(TouchEvent {
+                    id: TouchId(id),
+                    phase,
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+    };
+    let start = Instant::now();
+    let initial = loop {
+        draw_frame(cx).await?;
+        let controls = sample(cx)?;
+        if controls.shown
+            && cx.update(|window, _| {
+                window.visibility().is_visible() && !window.is_fullscreen_transitioning()
+            })?
+            && controls.timeline.size.width > px(0.)
+        {
+            break controls;
+        }
+        if start.elapsed() > Duration::from_secs(2) {
+            return Err(io::Error::other("未显示播放器控制栏").into());
+        }
+    };
+    let bounds = initial.timeline;
+    let center = bounds.center();
+    let stage = center - point(px(0.), px(100.));
+    for (from, to) in [(40., 80.), (80., 40.)] {
+        for (phase, radius) in [(Started, from), (Moved, to), (Ended, to)] {
+            let offset = point(px(radius), px(0.));
+            send(10, phase, stage - offset, cx)?;
+            send(11, phase, stage + offset, cx)?;
+        }
+        draw_frame(cx).await?;
+        let controls = sample(cx)?;
+        if controls.revision != initial.revision || controls.shown != initial.shown {
+            return Err(io::Error::other("双指捏合误触播放控制").into());
+        }
+    }
+    send(1, Started, center, cx)?;
+    send(1, Moved, center + point(px(30.), px(0.)), cx)?;
+    draw_frame(cx).await?;
+    if !sample(cx)?.dragging {
+        return Err(io::Error::other("触摸进度条未开始拖动").into());
+    }
+    send(1, Cancelled, center, cx)?;
+    draw_frame(cx).await?;
+    if sample(cx)?.revision != initial.revision || sample(cx)?.dragging {
+        return Err(io::Error::other("取消触摸拖动后仍提交了跳转").into());
+    }
+    let shown = sample(cx)?.shown;
+    send(2, Started, stage, cx)?;
+    send(2, Ended, stage, cx)?;
+    draw_frame(cx).await?;
+    if sample(cx)?.shown == shown {
+        return Err(io::Error::other("轻触画面未切换控制栏").into());
+    }
+    let hold = stage - point(px(0.), px(50.));
+    send(3, Started, hold, cx)?;
+    let start = Instant::now();
+    while !sample(cx)?.holding {
+        if !cx.update(|window, _| window.visibility().is_visible())? {
+            return Err(io::Error::other("窗口被遮挡，长按测试中断").into());
+        }
+        if start.elapsed() > Duration::from_secs(2) {
+            return Err(io::Error::other("长按画面未触发倍速").into());
+        }
+        draw_frame(cx).await?;
+    }
+    send(3, Cancelled, hold, cx)?;
+    if sample(cx)?.holding {
+        return Err(io::Error::other("触摸取消后未恢复倍速").into());
+    }
+    let left = stage - point(bounds.size.width * 0.3, px(0.));
+    for id in [4, 5] {
+        send(id, Started, left, cx)?;
+        send(id, Ended, left, cx)?;
+        draw_frame(cx).await?;
+    }
+    if sample(cx)?.revision != initial.revision + 1 {
+        return Err(io::Error::other("双击左侧未执行一次快退").into());
+    }
+    let start = Instant::now();
+    while !sample(cx)?.shown
+        || !detail.update_in(cx, |view, _, _| {
+            view.sample_status()
+                .is_some_and(|s| s.phase == Phase::Playing && s.seek_revision > initial.revision)
+        })?
+    {
+        if start.elapsed() > Duration::from_secs(2) {
+            return Err(io::Error::other("双击后未恢复播放").into());
+        }
+        draw_frame(cx).await?;
+    }
+    send(6, Started, center, cx)?;
+    send(6, Moved, center + point(px(30.), px(0.)), cx)?;
+    send(6, Ended, center + point(px(30.), px(0.)), cx)?;
+    draw_frame(cx).await?;
+    if sample(cx)?.revision != initial.revision + 2 || sample(cx)?.dragging {
+        return Err(io::Error::other("正常松手未执行一次跳转").into());
+    }
+    println!("已验证触屏控制栏、双击快退、长按倍速、进度拖动与取消");
+    Ok(())
 }
 
 fn key(name: &'static str, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
