@@ -791,3 +791,49 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     drop(player);
     backend.wait_for_stopped_players();
 }
+
+#[test]
+fn rapid_online_seeks_only_dispatch_the_latest_target_without_blocking_controls() {
+    for interval in [16, 50] {
+        let mut queue = SeekQueue::default();
+        let start = Instant::now();
+        for revision in 1..=20 {
+            let now = start + Duration::from_millis(revision * interval);
+            assert!(queue.update(None, now).is_none());
+            let command = Command::SeekTo { position: revision as f64 * 5., revision };
+            assert!(queue.update(Some(command), now).is_none());
+        }
+        let deadline = queue.deadline().unwrap();
+        assert!(matches!(
+            queue.update(Some(Command::SetPaused(true)), deadline),
+            Some(Command::SetPaused(true))
+        ));
+        assert!(matches!(
+            queue.update(None, deadline),
+            Some(Command::SeekTo { position: 100., revision: 20 })
+        ));
+        assert!(queue.update(None, deadline).is_none());
+    }
+}
+
+#[test]
+fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
+    let mut queue = SeekQueue::default();
+    let start = Instant::now();
+    let seek = |revision| Some(Command::SeekTo { position: 5., revision });
+    queue.update(seek(1), start);
+    assert!(matches!(
+        queue.update(None, start + SEEK_COALESCE),
+        Some(Command::SeekTo { revision: 1, .. })
+    ));
+    for revision in 2..=5 {
+        let now = start + Duration::from_millis((revision - 1) * 125);
+        assert!(queue.update(None, now).is_none());
+        queue.update(seek(revision), now);
+    }
+    assert!(matches!(
+        queue.update(Some(Command::Replay { revision: 6 }), start + Duration::from_millis(520)),
+        Some(Command::Replay { revision: 6 })
+    ));
+    assert!(queue.deadline().is_none());
+}

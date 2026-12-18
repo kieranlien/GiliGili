@@ -16,6 +16,7 @@ fn main() {
         storage::backup::LocalFiles,
         |app| {
             media_mpv::MpvBackend::default()
+                .with_relay(adapter::playback_relay)
                 .with_component_download(move |name| app.updates().download_component(name))
         },
         |prefs| {

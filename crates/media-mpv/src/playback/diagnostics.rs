@@ -271,7 +271,7 @@ fn pixel_depth(format: &str) -> Option<u8> {
     }
 }
 
-fn cdn_endpoint(source: &str) -> Option<CdnEndpoint> {
+pub(super) fn cdn_endpoint(source: &str) -> Option<CdnEndpoint> {
     let source = if let Some(edl) = source.strip_prefix("edl://") {
         if let Some(length) = edl.strip_prefix('%') {
             let (length, entries) = length.split_once('%')?;

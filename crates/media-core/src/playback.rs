@@ -452,6 +452,7 @@ pub enum Phase {
 #[derive(Clone, Default, PartialEq)]
 pub struct Status {
     pub phase: Phase,
+    pub video_routes_exhausted: bool,
     pub position: f64,
     pub duration: f64,
     pub seekable: bool,

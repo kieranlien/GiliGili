@@ -6,6 +6,9 @@ mod dlna;
 mod media_http;
 mod offline;
 mod proxy;
+mod playback_relay;
+
+pub use playback_relay::playback_relay;
 
 use app_core::{NetworkPrefs, Remote, cache::ResponseCache};
 use std::sync::Arc;

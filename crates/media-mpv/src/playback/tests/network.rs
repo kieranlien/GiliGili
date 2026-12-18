@@ -102,6 +102,9 @@ fn transfer(mut stream: impl io::Read + Write, data: &[u8], log: &Mutex<Vec<Stri
                 .ok()
         })
         .unwrap_or(0);
+    if request.starts_with("GET /slow.wav ") && offset > 10_000_000 {
+        thread::sleep(Duration::from_secs(7));
+    }
     let len = data.len();
     if offset >= len {
         return write!(
@@ -264,4 +267,48 @@ fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
             );
         }
     }
+}
+
+#[test]
+fn slow_seek_uses_backup_at_last_target_and_preserves_pause() {
+    if std::env::var_os(CHILD).is_none() {
+        return isolated(&[]);
+    }
+    serve(wave(), None, |port, log| {
+        let backend = MpvBackend::default();
+        let mut options = video_options(true);
+        options.mode = Mode::Audio;
+        options.target = None;
+        options.output.buffer = Buffer { mib: 8, seconds: 2 };
+        let media = Media {
+            candidates: ["slow", "backup"]
+                .map(|path| MediaCandidate {
+                    url: format!("http://127.0.0.1:{port}/{path}.wav"),
+                    audio: None,
+                })
+                .into(),
+            referer: REFERER.into(),
+        };
+        let (player, mut updates) = backend
+            .start(Source::Online(media), String::new(), options, AGENT)
+            .unwrap();
+        next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.phase == Phase::Paused));
+        player.send(Command::SeekTo { position: 14., revision: 1 });
+        player.send(Command::SeekTo { position: 20., revision: 2 });
+        next_matching(&mut updates, |u| {
+            u.status.as_ref().is_some_and(|s| {
+                s.phase == Phase::Paused
+                    && s.seek_revision == 2
+                    && s.confirmed_position
+                        .is_some_and(|p| (p.as_secs_f64() - 20.).abs() < 0.35)
+                    && s.info
+                        .as_ref()
+                        .and_then(|i| i.audio_cdn.as_ref())
+                        .is_some_and(|e| e.url.ends_with("/backup.wav"))
+            })
+        });
+        assert!(log.lock().unwrap().iter().any(|r| r.starts_with("GET /backup.wav ")));
+        drop(player);
+        backend.wait_for_stopped_players();
+    });
 }

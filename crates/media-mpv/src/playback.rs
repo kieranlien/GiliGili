@@ -28,7 +28,9 @@ use media_core::{
         Player, Reporter, StartupStage, StartupTrace, Status, SubtitleFile, Updates,
         stream::{PositionSample, Retry, START_TIMEOUT, StreamError, StreamEvent, StreamState},
     },
-    source::{AudioCandidates, LocalTracks, MediaCandidate, Source, TrackVolume},
+    source::{
+        AudioCandidates, LocalTracks, MediaCandidate, PlaybackRelay, RelayFactory, Source, TrackVolume,
+    },
 };
 
 use audio_add::AudioAdd;
@@ -65,12 +67,14 @@ type ComponentDownload = dyn Fn(&str) -> Result<Box<dyn io::Read>, String> + Sen
 
 #[derive(Default)]
 pub struct MpvBackend {
+    relay: Option<RelayFactory>,
     component_download: Option<Box<ComponentDownload>>,
     session: Arc<SessionSlot>,
     preview: Arc<SessionSlot>,
 }
 
 struct Job {
+    relay: Option<RelayFactory>,
     media: Source,
     options: Options,
     initial_read_ahead: Option<Duration>,
@@ -260,7 +264,13 @@ impl MpvBackend {
         self
     }
 
+    pub fn with_relay(mut self, factory: RelayFactory) -> Self {
+        self.relay = Some(factory);
+        self
+    }
+
     fn start_in(
+        &self,
         slot: &Arc<SessionSlot>,
         preview: bool,
         media: Source,
@@ -293,6 +303,9 @@ impl MpvBackend {
         let worker = slot.dispatch(
             config,
             Some(Job {
+                relay: self
+                    .relay
+                    .filter(|_| !preview && !matches!(options.mode, Mode::Live { .. })),
                 media,
                 options,
                 initial_read_ahead,
@@ -346,7 +359,7 @@ impl Backend for MpvBackend {
         options: Options,
         user_agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
-        Self::start_in(&self.session, false, media, title, options, user_agent)
+        self.start_in(&self.session, false, media, title, options, user_agent)
     }
 
     fn start_preview(
@@ -356,7 +369,7 @@ impl Backend for MpvBackend {
         options: Options,
         user_agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
-        Self::start_in(&self.preview, true, media, title, options, user_agent)
+        self.start_in(&self.preview, true, media, title, options, user_agent)
     }
 
     fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile> {
@@ -498,7 +511,14 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         if let Some(ca) = tests::network::TEST_CA.get() {
             init.set_option("tls-ca-file", ca.as_str())?;
         }
-        init.set_property("network-timeout", 8.0_f64)?;
+        init.set_property(
+            "network-timeout",
+            if live {
+                8.0
+            } else {
+                media_core::playback::stream::VOD_TIMEOUT.as_secs_f64()
+            },
+        )?;
         init.set_property("audio-client-name", "GiliGili")?;
         init.set_property("user-agent", user_agent)?;
         init.set_option("volume-max", f64::from(output.volume.limit))?;
@@ -565,11 +585,25 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         trace.mark(StartupStage::RendererReady);
     }
 
-    while let Some(job) = slot.next() {
+    while let Some(mut job) = slot.next() {
         let reporter = job.reporter.clone();
-        let result = play(&mpv, &mut renderer, &wake, job);
+        let relay = match (&mut job.media, job.relay) {
+            (Source::Online(media), Some(start)) => start(media).inspect(|relay| {
+                media.candidates = vec![relay.candidate()];
+            }),
+            _ => None,
+        };
+        let result = play(&mpv, &mut renderer, &wake, job, relay.as_deref());
         if let Err(message) = result {
-            reporter.publish(Some(Status { phase: Phase::Failed(message), ..Status::default() }), None);
+            let video_routes_exhausted = !audio_only && relay.as_ref().is_some_and(|r| r.exhausted());
+            reporter.publish(
+                Some(Status {
+                    phase: Phase::Failed(message),
+                    video_routes_exhausted,
+                    ..Status::default()
+                }),
+                None,
+            );
         }
         reporter.close();
         if !reusable {
@@ -590,8 +624,10 @@ fn play<'a>(
     renderer: &mut Option<Renderer<'a>>,
     wake: &Arc<Wake>,
     job: Job,
+    relay: Option<&dyn PlaybackRelay>,
 ) -> Result<(), String> {
     let Job {
+        relay: _,
         media,
         options,
         initial_read_ahead,
@@ -644,10 +680,14 @@ fn play<'a>(
     }
     let mut last_error = "没有可用的播放地址。".to_string();
     let mut playback = Playback {
+        relay,
         mpv,
         commands,
+        queued: None,
+        seeks: SeekQueue::default(),
         reporter,
         online: referer.is_some(),
+        recover_stalls: referer.is_some() && !matches!(options.mode, Mode::Live { .. }),
         startup_trace,
         interpolation: interpolation::Session::new(mpv, output.interpolation),
         subtitle: SubtitlePlayback::default(),
@@ -663,7 +703,10 @@ fn play<'a>(
     };
     let mut exhausted_audio = Vec::new();
     let mut candidates = candidates.into_iter().peekable();
-    'candidates: while let Some(candidate) = candidates.next() {
+    let video = renderer.is_some();
+    let mut stream = StreamState::new(video, !video);
+    let mut position = start.position;
+    'candidates: while let Some(mut candidate) = candidates.next() {
         if reporter.is_closed() {
             return Ok(());
         }
@@ -674,9 +717,6 @@ fn play<'a>(
         {
             continue;
         }
-        let video = renderer.is_some();
-        let mut stream = StreamState::new(video, candidate.audio.is_some() || !video);
-        let mut position = start.position;
         loop {
             if reporter.is_closed() {
                 return Ok(());
@@ -684,6 +724,7 @@ fn play<'a>(
             if let Some(trace) = playback.startup_trace {
                 trace.mark(StartupStage::CandidateStarted);
             }
+            position = stream.reopen(candidate.audio.is_some() || !video).or(position);
             reporter.begin_attempt();
             let result = play_url(&mut playback, renderer, wake, &candidate, position, &mut stream);
             if (reporter.is_closed() || result.is_err())
@@ -692,7 +733,7 @@ fn play<'a>(
                 cache.restore(mpv);
             }
             if reporter.is_closed() {
-                for command in playback.commands.try_iter() {
+                for command in playback.queued.take().into_iter().chain(playback.commands.try_iter()) {
                     capture_frame(renderer.as_ref(), command);
                 }
                 return Ok(());
@@ -703,12 +744,31 @@ fn play<'a>(
                 trace.mark(StartupStage::CandidateFailed);
             }
             match result {
-                Ok(()) => return Ok(()),
+                Ok(PlayOutcome::Finished) => return Ok(()),
+                Ok(PlayOutcome::Retarget) => continue,
+                Ok(PlayOutcome::Stalled(resume)) => {
+                    if let Some(relay) = relay {
+                        relay.cancel_pending();
+                    }
+                    position = Some(resume);
+                    if let Some(next) = candidates.peek_mut() {
+                        std::mem::swap(&mut candidate, next);
+                    }
+                    if let Some(audio) = &candidate.audio
+                        && let Some((primary, rest)) = audio.backups.split_first()
+                    {
+                        candidate.audio = Some(Arc::new(AudioCandidates {
+                            primary: primary.clone(),
+                            backups: rest.iter().chain([&audio.primary]).cloned().collect(),
+                        }));
+                    }
+                    eprintln!("点播进度停滞，正在从原位置重新连接");
+                }
                 Err(PlayFailure::Render(error))
                     if !playback.pause.is_suspended()
                         && renderer.as_ref().is_some_and(Renderer::has_gpu_output) =>
                 {
-                    position = stream.reopen().or_else(|| playback_position(mpv));
+                    position = playback_position(mpv).or(position);
                     mpv.command("stop", &[]).map_err(|error| error.to_string())?;
                     let requested = renderer
                         .take()
@@ -837,10 +897,14 @@ struct ScheduledFrame {
 }
 
 struct Playback<'a> {
+    relay: Option<&'a dyn PlaybackRelay>,
     mpv: &'a Mpv,
     commands: mpsc::Receiver<Command>,
+    queued: Option<Command>,
+    seeks: SeekQueue,
     reporter: &'a Reporter,
     online: bool,
+    recover_stalls: bool,
     startup_trace: Option<StartupTrace>,
     interpolation: interpolation::Session<'a>,
     subtitle: SubtitlePlayback,
@@ -864,7 +928,75 @@ struct Changes {
     redraw: bool,
 }
 
+const SEEK_COALESCE: Duration = Duration::from_millis(70);
+const SEEK_REPEAT: Duration = Duration::from_millis(155);
+
+#[derive(Default)]
+struct SeekQueue {
+    latest: Option<(Command, Instant)>,
+    received: Option<Instant>,
+}
+
+impl SeekQueue {
+    fn deadline(&self) -> Option<Instant> {
+        self.latest.as_ref().map(|(_, at)| *at)
+    }
+
+    fn update(&mut self, command: Option<Command>, now: Instant) -> Option<Command> {
+        match command {
+            Some(seek @ Command::SeekTo { .. }) => {
+                let gap = self.received.replace(now).map(|at| now.saturating_duration_since(at));
+                let delay = if gap.is_some_and(|gap| (SEEK_COALESCE..SEEK_REPEAT).contains(&gap)) {
+                    SEEK_REPEAT
+                } else {
+                    SEEK_COALESCE
+                };
+                self.latest = Some((seek, now + delay));
+                None
+            }
+            Some(replay @ Command::Replay { .. }) => {
+                *self = Self::default();
+                Some(replay)
+            }
+            None => self.latest.take_if(|(_, at)| now >= *at).map(|(seek, _)| seek),
+            other => other,
+        }
+    }
+}
+
 impl Playback<'_> {
+    fn next_command(
+        &mut self,
+        wake: &Wake,
+        deadline: Option<Instant>,
+        stream: &StreamState,
+        video_visible: bool,
+    ) -> Result<Option<Command>, mpsc::RecvError> {
+        let deadline = deadline.into_iter().chain(self.seeks.deadline()).min();
+        let mut command = if let Some(command) = self.queued.take() {
+            Some(command)
+        } else {
+            wake.wait(&self.commands, deadline, || {
+                self.reporter.is_closed()
+                    || self.desired_mute() != self.muted
+                    || stream.ready() && self.gate.video_visible() != video_visible
+            })?
+        };
+        if matches!(command, Some(Command::SeekTo { .. })) {
+            while let Ok(next) = self.commands.try_recv() {
+                if !matches!(next, Command::SeekTo { .. }) {
+                    self.queued = Some(next);
+                    break;
+                }
+                command = Some(next);
+            }
+        }
+        if self.relay.is_some() {
+            command = self.seeks.update(command, Instant::now());
+        }
+        Ok(command)
+    }
+
     fn desired_mute(&self) -> bool {
         self.segment_muted || self.gate.muted()
     }
@@ -957,6 +1089,7 @@ impl Playback<'_> {
                 changes.status = true;
             }
             Command::Suspend => {
+                stream.command(&command, Instant::now());
                 if self.pause.suspend(mpv)? {
                     self.discard_frames(frames, measurements);
                     if let Some(renderer) = renderer {
@@ -1002,7 +1135,7 @@ impl Playback<'_> {
                 changes.status = true;
             }
             Command::SeekTo { .. } | Command::Replay { .. } => {
-                stream.command(&command);
+                stream.command(&command, self.seeks.received.unwrap_or_else(Instant::now));
                 self.discard_frames(frames, measurements);
                 if let Command::SeekTo { position, .. } = command {
                     mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
@@ -1018,6 +1151,12 @@ impl Playback<'_> {
     }
 }
 
+enum PlayOutcome {
+    Finished,
+    Retarget,
+    Stalled(Duration),
+}
+
 fn play_url(
     playback: &mut Playback<'_>,
     renderer: &mut Option<Renderer<'_>>,
@@ -1025,7 +1164,7 @@ fn play_url(
     candidate: &MediaCandidate,
     start: Option<Duration>,
     stream: &mut StreamState,
-) -> Result<(), PlayFailure> {
+) -> Result<PlayOutcome, PlayFailure> {
     let mpv = playback.mpv;
     let reporter = playback.reporter;
     let online = playback.online;
@@ -1066,7 +1205,8 @@ fn play_url(
     let mut video_visible = true;
     playback.geometry.pacer.reset();
     while !reporter.is_closed() {
-        let running = !matches!(status.phase, Phase::Paused | Phase::Ended);
+        let running = !matches!(status.phase, Phase::Paused | Phase::Ended)
+            || (playback.recover_stalls && stream.awaiting_seek());
         let deadline = if playback.pause.is_suspended() {
             None
         } else {
@@ -1084,23 +1224,33 @@ fn play_url(
             } else {
                 Some(next_status)
             };
+            let seek = if playback.recover_stalls && playback.seeks.latest.is_none() {
+                stream.seek_deadline()
+            } else {
+                None
+            };
             poll.into_iter()
+                .chain(seek)
                 .chain(frames.retry)
                 .chain(frames.scheduled.as_ref().map(|output| output.deadline))
                 .min()
         };
         #[cfg(not(target_os = "macos"))]
         let deadline = deadline.into_iter().chain(playback.interpolation.deadline()).min();
-        let command = wake.wait(&playback.commands, deadline, || {
-            reporter.is_closed()
-                || playback.desired_mute() != playback.muted
-                || stream.ready() && playback.gate.video_visible() != video_visible
-        });
+        let command = playback.next_command(wake, deadline, stream, video_visible);
         if reporter.is_closed() {
             if let Ok(Some(command)) = command {
                 capture_frame(renderer.as_ref(), command);
             }
             break;
+        }
+        if let Ok(Some(seek @ Command::SeekTo { .. })) = &command
+            && let Some(relay) = playback.relay
+            && (stream.awaiting_seek() || position_sample.seeking == Some(true))
+        {
+            stream.command(seek, playback.seeks.received.unwrap_or_else(Instant::now));
+            relay.cancel_pending();
+            return Ok(PlayOutcome::Retarget);
         }
         let Changes { status: mut status_changed, mut redraw } = match command {
             Ok(Some(command)) => playback
@@ -1109,7 +1259,7 @@ fn play_url(
             Err(mpsc::RecvError) => {
                 drop(audio_add.take());
                 let _ = mpv.command("stop", &[]);
-                return Ok(());
+                return Ok(PlayOutcome::Finished);
             }
             Ok(None) => Changes::default(),
         };
@@ -1117,6 +1267,9 @@ fn play_url(
             break;
         }
         playback.update_mute().map_err(stream_error)?;
+        if playback.relay.is_some_and(|relay| relay.exhausted()) {
+            return Err("当前画质的播放线路均不可用。".to_owned().into());
+        }
 
         stream.begin_poll();
         let mut reconfigured = false;
@@ -1197,7 +1350,20 @@ fn play_url(
             status_changed = true;
         }
         let now = Instant::now();
-        let status_due = active && running && now >= next_status;
+        let seek_due = active
+            && playback.recover_stalls
+            && playback.seeks.latest.is_none()
+            && stream.seek_deadline().is_some_and(|deadline| now >= deadline);
+        if seek_due
+            && !stream.ready()
+            && let Some(position) = stream
+                .stalled_position(&status, now, start)
+                .map_err(|error| PlayFailure::Stream(error.to_string()))?
+            && !playback.relay.is_some_and(|relay| relay.retry_video_range())
+        {
+            return Ok(PlayOutcome::Stalled(position));
+        }
+        let status_due = seek_due || (active && running && now >= next_status);
         if !active || !video_visible {
             if render_requested && let Some(renderer) = renderer {
                 renderer.advance_frame().map_err(PlayFailure::Render)?;
@@ -1372,7 +1538,7 @@ fn play_url(
             Ok(false) => (false, None),
             Err(StreamError::MissingAudio) if let Some(audio) = split_audio => {
                 if reporter.is_closed() {
-                    return Ok(());
+                    return Ok(PlayOutcome::Finished);
                 }
                 let Some(url) = audio_backups.next() else {
                     return Err(PlayFailure::ExhaustedAudio(audio.clone()));
@@ -1400,6 +1566,23 @@ fn play_url(
         };
         if stream.ready() && (reconfigured || became_ready || info.is_none()) {
             info = Some(Arc::new(playback_info(mpv, online.then_some(candidate))));
+        }
+        if (became_ready || reconfigured || status_due)
+            && let (Some(relay), Some(info)) = (playback.relay, info.as_mut())
+        {
+            let (main, external) = relay.upstream();
+            let (video, audio) = if info.video.is_some() {
+                (Some(main), external)
+            } else {
+                (None, Some(main))
+            };
+            let video = video.and_then(diagnostics::cdn_endpoint);
+            let audio = audio.and_then(diagnostics::cdn_endpoint);
+            if info.video_cdn != video || info.audio_cdn != audio {
+                let info = Arc::make_mut(info);
+                info.video_cdn = video;
+                info.audio_cdn = audio;
+            }
         }
         let delivered_frame = advanced || frame.is_some();
         let position_due = active
@@ -1452,6 +1635,17 @@ fn play_url(
                 PositionSample { position, ..position_sample },
                 observed_at,
             );
+            if playback.recover_stalls
+                && playback.seeks.latest.is_none()
+                && active
+                && let Some(resume) = stream
+                    .stalled_position(&current, observed_at, start)
+                    .map_err(|error| PlayFailure::Stream(error.to_string()))?
+                && (!stream.awaiting_seek()
+                    || !playback.relay.is_some_and(|relay| relay.retry_video_range()))
+            {
+                return Ok(PlayOutcome::Stalled(resume));
+            }
             if !active || !video_visible {
                 current.stats.render_fps = None;
                 current.stats.render_call = None;
@@ -1508,7 +1702,7 @@ fn play_url(
         }
         reporter.publish(status_update, frame);
     }
-    Ok(())
+    Ok(PlayOutcome::Finished)
 }
 
 fn capture_frame(renderer: Option<&Renderer<'_>>, command: Command) {

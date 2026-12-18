@@ -8,6 +8,7 @@ use crate::danmaku::Clock;
 use super::{Command, Phase, Status};
 
 pub const START_TIMEOUT: Duration = Duration::from_secs(12);
+pub const VOD_TIMEOUT: Duration = Duration::from_secs(4);
 const SEEK_TOLERANCE: f64 = 0.15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,7 +66,15 @@ struct PendingSeek {
     started: bool,
 }
 
+#[derive(Default)]
+struct ProgressWatch {
+    position: Option<Duration>,
+    since: Option<Instant>,
+    retried_at: Option<Duration>,
+}
+
 pub struct StreamState {
+    progress: ProgressWatch,
     load: Load,
     frame_required: bool,
     audio_required: bool,
@@ -80,6 +89,7 @@ pub struct StreamState {
 impl StreamState {
     pub fn new(frame_required: bool, audio_required: bool) -> Self {
         Self {
+            progress: ProgressWatch::default(),
             load: Load::Opening,
             frame_required,
             audio_required,
@@ -108,7 +118,11 @@ impl StreamState {
         self.load == Load::Ready
     }
 
-    pub fn reopen(&mut self) -> Option<Duration> {
+    pub fn reopen(&mut self, audio_required: bool) -> Option<Duration> {
+        self.audio_required = audio_required;
+        if !self.awaiting_seek() {
+            self.progress.since = None;
+        }
         self.load = Load::Opening;
         self.playback_ready = false;
         self.clock.reset();
@@ -181,15 +195,79 @@ impl StreamState {
         Ok(false)
     }
 
-    pub fn command(&mut self, command: &Command) {
+    pub fn command(&mut self, command: &Command, now: Instant) {
         let (position, revision) = match *command {
+            Command::Suspend => {
+                self.progress.since = None;
+                return;
+            }
             Command::SeekTo { position, revision } => (position, revision),
             Command::Replay { revision } => (0., revision),
             _ => return,
         };
         self.clock.reset();
         self.waiting_for_progress = false;
+        self.progress = ProgressWatch {
+            position: Duration::try_from_secs_f64(position).ok(),
+            since: Some(now),
+            ..ProgressWatch::default()
+        };
         self.seek = Some(PendingSeek { position, revision, started: false });
+    }
+
+    pub fn awaiting_seek(&self) -> bool {
+        self.seek.is_some()
+    }
+
+    pub fn seek_deadline(&self) -> Option<Instant> {
+        self.seek.as_ref()?;
+        let timeout = if self.progress.retried_at.is_some() {
+            START_TIMEOUT
+        } else {
+            VOD_TIMEOUT
+        };
+        self.progress.since.map(|since| since + timeout)
+    }
+
+    pub fn stalled_position(
+        &mut self,
+        status: &Status,
+        now: Instant,
+        start: Option<Duration>,
+    ) -> Result<Option<Duration>, StreamError> {
+        let seeking = self.awaiting_seek();
+        let watch = &mut self.progress;
+        if let Some(position) = status.confirmed_position {
+            if watch.position.is_none_or(|previous| position > previous) {
+                watch.position = Some(position);
+                watch.since = None;
+            }
+            if watch
+                .retried_at
+                .is_some_and(|at| position >= at.saturating_add(Duration::from_secs(1)))
+            {
+                watch.retried_at = None;
+            }
+        }
+        if !seeking && !matches!(status.phase, Phase::Playing | Phase::Buffering) {
+            watch.since = None;
+            return Ok(None);
+        }
+        let elapsed = now.saturating_duration_since(*watch.since.get_or_insert(now));
+        if watch.retried_at.is_some() {
+            return if elapsed >= START_TIMEOUT {
+                Err(StreamError::Timeout)
+            } else {
+                Ok(None)
+            };
+        }
+        if elapsed < VOD_TIMEOUT {
+            return Ok(None);
+        }
+        let position = watch.position.or(start).unwrap_or_default();
+        watch.retried_at = Some(position);
+        watch.since = Some(now);
+        Ok(Some(position))
     }
 
     pub fn waiting_for_progress(&self) -> bool {

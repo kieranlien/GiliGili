@@ -165,7 +165,7 @@ fn worker(input: Input) -> Result<()> {
     let journey = matches!(input, Input::Journey(..));
     playback_test::run(
         backup::LocalFiles,
-        media_mpv::MpvBackend::default(),
+        media_mpv::MpvBackend::default().with_relay(adapter::playback_relay),
         move |prefs| {
             let mut prefs = prefs.clone();
             if journey {

@@ -2,6 +2,16 @@ use std::{path::PathBuf, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
+pub type RelayFactory = fn(&Media) -> Option<Box<dyn PlaybackRelay>>;
+
+pub trait PlaybackRelay {
+    fn candidate(&self) -> MediaCandidate;
+    fn upstream(&self) -> (&str, Option<&str>);
+    fn cancel_pending(&self);
+    fn retry_video_range(&self) -> bool;
+    fn exhausted(&self) -> bool;
+}
+
 pub enum Source {
     Online(Media),
     Local(LocalMedia),
