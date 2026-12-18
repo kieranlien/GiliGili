@@ -410,6 +410,8 @@ mod tests {
             (PackageKind::DmgX64, "giligili-macos-x64.dmg"),
             (PackageKind::AppImageArm64, "giligili-linux-arm64.AppImage"),
             (PackageKind::AppImageX64, "giligili-linux-x64.AppImage"),
+            (PackageKind::WindowsArm64, "giligili-windows-arm64.exe"),
+            (PackageKind::WindowsX64, "giligili-windows-x64.exe"),
         ];
         for (kind, expected) in packages {
             let release = ReleaseResponse {

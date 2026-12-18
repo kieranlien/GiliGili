@@ -111,6 +111,14 @@ pub(super) fn bundle(bundle: Bundle<'_>, mpv: &Path, mingw: &Path, msix: Option<
                         .context("Missing installer name")?
                         .to_string_lossy()
                 ),
+                format!(
+                    "/DAPP_ARCH={}",
+                    if cfg!(target_arch = "aarch64") {
+                        "arm64"
+                    } else {
+                        "x64compatible"
+                    }
+                ),
                 format!("/DAPP_DIR={}", payload.display()),
                 format!("/DAPP_ICON={}", resources.join("giligili.ico").display()),
                 format!("/DAPP_WIZARD_ICON={}", resources.join("installer-logo.png").display()),

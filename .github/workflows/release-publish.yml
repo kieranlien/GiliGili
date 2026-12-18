@@ -142,6 +142,7 @@ jobs:
           download_row macos-arm64 macOS 'Apple Silicon' 'Apple 芯片'
           download_row macos-x64 macOS Intel 'Intel 芯片'
           download_row windows-x64 Windows x64
+          download_row windows-arm64 Windows ARM64
           download_row linux-x64 Linux x64
           download_row linux-arm64 Linux ARM64
           download_row arch-x64 'Arch Linux' x64

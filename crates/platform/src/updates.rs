@@ -31,7 +31,11 @@ impl UpdateTarget {
             PackageKind::AppImageX64
         };
         #[cfg(windows)]
-        return PackageKind::WindowsInstaller;
+        return if cfg!(target_arch = "aarch64") {
+            PackageKind::WindowsArm64
+        } else {
+            PackageKind::WindowsX64
+        };
     }
 
     pub fn stage(&self) -> Result<NamedTempFile, String> {

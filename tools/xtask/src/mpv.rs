@@ -50,7 +50,14 @@ fn compile(build: &Path) -> Result<()> {
         let root = env::var_os("MSYS2_LOCATION").context("Missing MSYS2_LOCATION")?;
         let mut shell = Command::new(PathBuf::from(root).join("usr/bin/bash.exe"));
         shell
-            .env("MSYSTEM", "MINGW64")
+            .env(
+                "MSYSTEM",
+                if cfg!(target_arch = "aarch64") {
+                    "CLANGARM64"
+                } else {
+                    "MINGW64"
+                },
+            )
             .env("CHERE_INVOKING", "1")
             .arg("--login");
         shell

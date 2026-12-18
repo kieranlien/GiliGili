@@ -9,7 +9,8 @@ pub enum PackageKind {
     AppImageArm64,
     DmgArm64,
     DmgX64,
-    WindowsInstaller,
+    WindowsX64,
+    WindowsArm64,
 }
 
 impl PackageKind {
@@ -19,7 +20,8 @@ impl PackageKind {
             Self::AppImageX64 => "giligili-linux-x64.AppImage",
             Self::DmgArm64 => "giligili-macos-arm64.dmg",
             Self::DmgX64 => "giligili-macos-x64.dmg",
-            Self::WindowsInstaller => "giligili-windows-x64.exe",
+            Self::WindowsArm64 => "giligili-windows-arm64.exe",
+            Self::WindowsX64 => "giligili-windows-x64.exe",
         }
     }
 }
