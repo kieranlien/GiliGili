@@ -1353,7 +1353,7 @@ mod tests {
     #[test]
     fn pinch_zooms_and_touch_scroll_pans_without_changing_scale() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(|cx| gpui_kit::init(cx));
+        app.update(gpui_kit::init);
         let (view, cx) = app.add_window_view(|window, cx| {
             ui::theme::apply(&Default::default(), window, "System", cx);
             let photo = Photo {

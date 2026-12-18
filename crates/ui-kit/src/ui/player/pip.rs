@@ -577,11 +577,11 @@ impl<T: PipSource> MiniPlayer<T> {
                     cx.subscribe_in(&timeline, window, |view, _, event: &SliderEvent, window, cx| {
                         match event {
                             SliderEvent::Change(_) => view.scrubbing = true,
-                            SliderEvent::Release(SliderValue::Single(value)) => {
-                                if view.scrubbing || !window.last_input_was_touch() {
-                                    view.scrubbing = false;
-                                    view.action(PipAction::Seek(*value), cx);
-                                }
+                            SliderEvent::Release(SliderValue::Single(value))
+                                if view.scrubbing || !window.last_input_was_touch() =>
+                            {
+                                view.scrubbing = false;
+                                view.action(PipAction::Seek(*value), cx);
                             }
                             _ => {}
                         }
