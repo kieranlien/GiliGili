@@ -10,7 +10,10 @@ runs:
         case "$RUNNER_OS" in
           Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
           macOS) packages=(libass gnutls libcurl) ;;
-          Windows) packages=(libass shaderc spirv-cross-c-shared) ;;
+          Windows)
+            export PATH="$(cygpath -u "$MINGW_BIN"):$PATH"
+            packages=(libass shaderc spirv-cross-c-shared)
+            ;;
         esac
         versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
         echo "versions=$versions" >> "$GITHUB_OUTPUT"

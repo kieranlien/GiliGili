@@ -355,7 +355,7 @@ jobs:
           MSYSTEM: ${{ matrix.msystem }}
         run: |
           $mingwBin = Join-Path $env:MSYS2_LOCATION "$env:MSYSTEM/bin"
-          $mingwBin >> $env:GITHUB_PATH
+          if ($env:MSYSTEM -eq 'MINGW64') { $mingwBin >> $env:GITHUB_PATH }
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
           "MSYS2_LOCATION=$env:MSYS2_LOCATION" >> $env:GITHUB_ENV
 
