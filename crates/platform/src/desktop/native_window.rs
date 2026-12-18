@@ -146,6 +146,11 @@ pub(super) fn present_after_draw(window: &Window, cx: &mut App) {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn is_minimized(window: &Window, _: &App) -> bool {
+    ns_window(window).is_some_and(|window| window.isMiniaturized())
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn hide(window: &Window, cx: &App) -> bool {
     let Some(window) = ns_window(window) else {
         return false;

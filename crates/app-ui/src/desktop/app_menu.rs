@@ -79,8 +79,8 @@ fn run_command(command: Command, cx: &mut App) {
         }
         Command::Minimize | Command::Zoom | Command::Fullscreen => {
             if let Some(handle) = cx.active_window() {
-                let _ = handle.update(cx, |_, window, _| match command {
-                    Command::Minimize => window.minimize_window(),
+                let _ = handle.update(cx, |_, window, cx| match command {
+                    Command::Minimize => Desktop::minimize_window(window, cx),
                     Command::Zoom => window.zoom_window(),
                     _ => window.toggle_fullscreen(),
                 });

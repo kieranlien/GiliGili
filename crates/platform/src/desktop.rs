@@ -71,7 +71,6 @@ pub struct WindowPrefs {
     pub controls: WindowControls,
     pub sidebar: SidebarPrefs,
     pub tray: bool,
-    #[cfg(any(windows, target_os = "linux"))]
     pub minimize: MinimizeTarget,
     #[serde(rename = "minimize_on_close")]
     pub close: CloseBehavior,
@@ -112,7 +111,6 @@ impl Default for WindowPrefs {
             controls: WindowControls::Auto,
             sidebar: SidebarPrefs::default(),
             tray: false,
-            #[cfg(any(windows, target_os = "linux"))]
             minimize: MinimizeTarget::Taskbar,
             close: if cfg!(target_os = "macos") {
                 CloseBehavior::KeepRunning
@@ -148,7 +146,6 @@ impl WindowPrefs {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MinimizeTarget {
@@ -188,15 +185,11 @@ enum MainWindow {
 
 impl MainWindow {
     fn needs_tray(self, pinned: bool, pending: bool) -> bool {
-        pinned || (!cfg!(target_os = "macos") && (matches!(self, Self::Hidden(_)) || pending))
+        pinned || pending || self.keeps_running()
     }
 
-    fn keeps_running(self, close: CloseBehavior) -> bool {
-        if cfg!(target_os = "macos") {
-            close == CloseBehavior::KeepRunning
-        } else {
-            matches!(self, Self::Hidden(_))
-        }
+    fn keeps_running(self) -> bool {
+        matches!(self, Self::Hidden(_))
     }
 
     fn handle(self) -> Option<AnyWindowHandle> {
@@ -243,7 +236,6 @@ pub trait DesktopView: Render {
     fn on_tray_action(action: Self::TrayAction, cx: &mut App);
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    #[cfg(any(windows, target_os = "linux"))]
     fn in_pip(&self, cx: &App) -> bool;
     fn window_hidden(&mut self, window: &Window, cx: &mut Context<Self>);
     fn all_windows_hidden(cx: &mut App);
@@ -348,21 +340,21 @@ impl<T: DesktopView> Desktop<T> {
                     cx.observe_window_activation(window, |_, window, cx| {
                         if cfg!(target_os = "macos") && window.is_window_active() {
                             let handle = window.window_handle();
-                            let desktop = cx.global_mut::<Self>();
-                            if desktop.main.handle() == Some(handle) {
-                                desktop.main = MainWindow::Shown(handle);
+                            let main = cx.global::<Self>().main;
+                            if main.handle() == Some(handle) && main.shown().is_none() {
+                                Self::leaving_tray(cx);
+                                cx.global_mut::<Self>().main = MainWindow::Shown(handle);
                             }
                         }
                         Self::refresh_tray(cx);
                     }),
-                    window.observe_window_visibility(|_visibility, _window, cx| {
-                        #[cfg(any(windows, target_os = "linux"))]
-                        if _visibility.is_visible() {
+                    window.observe_window_visibility(|visibility, window, cx| {
+                        if visibility.is_visible() {
                             cx.global_mut::<Self>().pending_hide = None;
-                        } else if Self::minimize_to_tray(_window, cx)
-                            && native_window::is_minimized(_window, cx)
+                        } else if Self::minimize_to_tray(window, cx)
+                            && native_window::is_minimized(window, cx)
                         {
-                            Self::request_hide(_window, cx);
+                            Self::request_hide(window, cx);
                         }
                         Self::refresh_tray(cx);
                     }),
@@ -415,6 +407,7 @@ impl<T: DesktopView> Desktop<T> {
     ) -> Task<Result<()>> {
         let options = Self::window_options(cx.global::<Self>(), None, cx);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            Self::leaving_tray(cx);
             let view = build(window, cx);
             view.update(cx, |view, cx| view.attach_window(window, cx));
             cx.global_mut::<Self>()
@@ -466,10 +459,7 @@ impl<T: DesktopView> Desktop<T> {
     pub fn set_window_behavior(prefs: WindowPrefs, cx: &mut App) {
         let desktop = cx.global_mut::<Self>();
         desktop.prefs.close = prefs.close;
-        #[cfg(any(windows, target_os = "linux"))]
-        {
-            desktop.prefs.minimize = prefs.minimize;
-        }
+        desktop.prefs.minimize = prefs.minimize;
         if desktop.prefs.tray != prefs.tray {
             desktop.prefs.tray = prefs.tray;
             Self::refresh_tray(cx);
@@ -542,6 +532,7 @@ impl<T: DesktopView> Desktop<T> {
         if let Some(handle) = main.handle()
             && handle
                 .update(cx, |_, window, cx| {
+                    Self::leaving_tray(cx);
                     if !native_window::restore(window, was_hidden, cx) {
                         eprintln!("无法恢复主窗口");
                         return;
@@ -660,7 +651,6 @@ impl<T: DesktopView> Desktop<T> {
         false
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     fn minimize_to_tray(window: &Window, cx: &App) -> bool {
         let desktop = cx.global::<Self>();
         desktop.prefs.minimize == MinimizeTarget::Tray
@@ -668,7 +658,7 @@ impl<T: DesktopView> Desktop<T> {
             && desktop.view.as_ref().is_some_and(|view| !view.read(cx).in_pip(cx))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn minimize_window(window: &mut Window, cx: &mut App) {
         if Self::minimize_to_tray(window, cx) {
             Self::request_hide(window, cx);
@@ -682,7 +672,7 @@ impl<T: DesktopView> Desktop<T> {
         if desktop.pending_hide.is_some() {
             return;
         }
-        if cfg!(target_os = "macos") || desktop.tray.is_online() {
+        if desktop.tray.is_online() {
             Self::hide_main(window, CloseBehavior::KeepRunning, cx);
             return;
         }
@@ -730,13 +720,26 @@ impl<T: DesktopView> Desktop<T> {
             window.remove_window();
             let desktop = cx.global::<Self>();
             if desktop.main.shown().is_none() && desktop.browsers.is_empty() {
-                if desktop.main.keeps_running(desktop.prefs.close) {
-                    T::all_windows_hidden(cx);
+                if desktop.main.keeps_running() {
+                    Self::all_windows_hidden(cx);
                 } else {
                     cx.defer(|cx| cx.quit());
                 }
             }
         }
+    }
+
+    fn leaving_tray(cx: &mut App) {
+        let desktop = cx.global::<Self>();
+        if cfg!(target_os = "macos") && desktop.main.keeps_running() && desktop.browsers.is_empty() {
+            cx.set_activation_policy(gpui_kit::ActivationPolicy::Regular);
+        }
+    }
+
+    fn all_windows_hidden(cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+        T::all_windows_hidden(cx);
     }
 
     fn hide_main(window: &mut Window, behavior: CloseBehavior, cx: &mut App) {
@@ -762,7 +765,7 @@ impl<T: DesktopView> Desktop<T> {
         Self::update_view(window, cx, |view, window, cx| view.window_hidden(window, cx));
         cx.global_mut::<Self>()._capture = None;
         if cx.global::<Self>().browsers.is_empty() {
-            T::all_windows_hidden(cx);
+            Self::all_windows_hidden(cx);
         }
         Self::refresh_tray(cx);
     }
@@ -859,16 +862,14 @@ mod tests {
         let hidden = MainWindow::Hidden(None);
         let closed = MainWindow::Closed(None);
         for pinned in [false, true] {
-            let during_hide = pinned || !cfg!(target_os = "macos");
             assert_eq!(closed.needs_tray(pinned, false), pinned);
-            assert_eq!(closed.needs_tray(pinned, true), during_hide);
-            assert_eq!(hidden.needs_tray(pinned, false), during_hide);
+            assert!(closed.needs_tray(pinned, true));
+            assert!(hidden.needs_tray(pinned, false));
         }
-        assert!(!closed.keeps_running(CloseBehavior::Quit));
-        assert_eq!(hidden.keeps_running(CloseBehavior::Quit), !cfg!(target_os = "macos"));
+        assert!(!closed.keeps_running());
+        assert!(hidden.keeps_running());
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn minimize_destination_is_independent_of_close_and_tray_preferences() {
         use super::MinimizeTarget;

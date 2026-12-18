@@ -54,7 +54,6 @@ impl platform::desktop::DesktopView for MainView {
         Self::prepare_window_close(self, window, cx);
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     fn in_pip(&self, cx: &App) -> bool {
         use ui_kit::ui::player::pip::PipSource;
         match self.playback_route() {
