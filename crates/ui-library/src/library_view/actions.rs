@@ -9,7 +9,7 @@ use app_core::{
 };
 use gpui_kit::{Context, SharedString, Task, Window, component::WindowExt};
 
-use ui_core::{accounts::AccountChanges, watch_sync};
+use ui_core::{accounts::AccountChanges, feed::WatchLater, watch_sync};
 use ui_kit::ui::{ConfirmAction, confirm};
 
 use super::{LibraryAccount, LibraryEvent, LibraryList, LibraryView};
@@ -448,7 +448,12 @@ impl LibraryView {
                     }
                     Change::RemoveLater(aids)
                     | Change::TransferLater(aids, _, WatchLaterTransfer::Move) => {
+                        WatchLater::removed(&aids, cx);
                         self.first_page(&aids, cx);
+                    }
+                    Change::ClearLater(WatchLaterCleanup::All) => {
+                        WatchLater::clear(cx);
+                        self.first_page(&[], cx);
                     }
                     Change::PauseHistory(_) => {}
                     _ => self.first_page(&[], cx),

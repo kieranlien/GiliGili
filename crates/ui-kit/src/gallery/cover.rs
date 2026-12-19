@@ -24,6 +24,7 @@ use gpui_kit::{
 use ui_core::{
     accounts::{AccountChanges, VideoIdentity},
     actions::OpenSpace,
+    feed::WatchLater,
     playback::PreviewStart,
     snapshot::{Read, publish_follow_change},
 };
@@ -187,7 +188,8 @@ pub(super) struct Panel {
     scrub: Scrub,
     stage: Stage,
     fraction: Option<f32>,
-    later: Later,
+    later_revision: u64,
+    later_error: Option<String>,
     follow: Read<FollowStatus>,
     following: bool,
     copied: Option<(CopyKind, Entity<Feedback>)>,
@@ -195,27 +197,19 @@ pub(super) struct Panel {
     copy_failed: bool,
 }
 
-struct Later {
-    revision: u64,
-    added: bool,
-    pending: bool,
-    error: Option<String>,
-}
-
-impl Later {
-    fn new(added: bool, cx: &App) -> Self {
-        Self {
-            revision: AccountChanges::revision(cx, Purpose::Main),
-            added,
-            pending: false,
-            error: None,
-        }
-    }
-}
-
 impl Panel {
+    fn later_status(&self, cx: &App) -> (bool, bool) {
+        let Some(link) = self.cover.video() else {
+            return (false, false);
+        };
+        let (added, pending) = WatchLater::status(&link.id, cx);
+        let from_library = self.cover.in_watch_later
+            && self.later_revision == AccountChanges::revision(cx, Purpose::Main);
+        (added || from_library, pending)
+    }
+
     pub(super) fn new(cover: VideoCover, window: &Window, cx: &mut Context<Gallery>) -> Self {
-        let later = Later::new(cover.in_watch_later, cx);
+        cx.observe_global::<WatchLater>(|_, cx| cx.notify()).detach();
         let image = Self::fetch_image(&cover.url, cx);
         let mut panel = Self {
             image,
@@ -224,7 +218,8 @@ impl Panel {
             fraction: None,
             cover,
             detail: Read::Idle,
-            later,
+            later_revision: AccountChanges::revision(cx, Purpose::Main),
+            later_error: None,
             follow: Read::Idle,
             following: false,
             copied: None,
@@ -554,39 +549,38 @@ impl Gallery {
             return;
         };
         let revision = AccountChanges::revision(cx, Purpose::Main);
-        if self.panel.later.revision != revision {
-            self.panel.later = Later::new(false, cx);
-        }
-        if self.panel.later.pending {
+        let (added, pending) = self.panel.later_status(cx);
+        if pending {
             return;
         }
         let api = ui_core::services::application(cx);
         let identity = match VideoIdentity::required(&api) {
             Ok(identity) => identity,
             Err(error) => {
-                self.panel.later.error = Some(error.to_string());
+                self.panel.later_error = Some(error.to_string());
                 cx.notify();
                 return;
             }
         };
         let id = link.id.clone();
         let aid = self.panel.detail().and_then(VideoDetail::aid);
-        let add = !self.panel.later.added;
-        self.panel.later.pending = true;
-        self.panel.later.error = None;
-        cx.notify();
+        let add = !added;
+        if !WatchLater::begin(&id, cx) {
+            return;
+        }
+        self.panel.later_error = None;
         cx.spawn(async move |view, cx| {
+            let video = id.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { api.set_watch_later(&id, aid, &identity.account(), add) })
+                .spawn(async move { api.set_watch_later(&video, aid, &identity.account(), add) })
                 .await;
+            cx.update(|cx| WatchLater::finish(&id, revision, add, result.is_ok(), cx));
             let _ = view.update(cx, |view, cx| {
-                let later = &mut view.panel.later;
-                if later.revision == revision {
-                    later.pending = false;
+                if revision == AccountChanges::revision(cx, Purpose::Main) {
                     match result {
-                        Ok(()) => later.added = add,
-                        Err(error) => later.error = Some(error.to_string()),
+                        Ok(()) => view.panel.cover.in_watch_later = false,
+                        Err(error) => view.panel.later_error = Some(error.to_string()),
                     }
                     cx.notify();
                 }

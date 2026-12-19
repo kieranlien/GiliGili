@@ -141,8 +141,7 @@ impl Gallery {
                             )
                             .children(
                                 panel
-                                    .later
-                                    .error
+                                    .later_error
                                     .as_ref()
                                     .map(|error| ui::notice(palette, "无法更新稍后再看", Some(error))),
                             ),
@@ -518,7 +517,7 @@ impl Gallery {
                 }
                 menu
             });
-        let later = &self.panel.later;
+        let (added, pending) = self.panel.later_status(cx);
         div()
             .mt_1()
             .flex()
@@ -578,28 +577,24 @@ impl Gallery {
                         group.child(
                             Button::new("cover-watch-later")
                                 .ghost()
-                                .selected(later.added)
-                                .when(later.added, |button| {
+                                .selected(added)
+                                .when(added, |button| {
                                     button.custom(ui::page::soft_accent_colors(palette, cx))
                                 })
-                                .icon(if later.added {
-                                    IconName::Check
-                                } else {
-                                    IconName::Clock
-                                })
-                                .label(if later.pending {
+                                .icon(if added { IconName::Check } else { IconName::Clock })
+                                .label(if pending {
                                     "处理中…"
-                                } else if later.added {
+                                } else if added {
                                     "已加入"
                                 } else {
                                     "稍后再看"
                                 })
-                                .tooltip(if later.added {
+                                .tooltip(if added {
                                     "移出稍后再看 (W)"
                                 } else {
                                     "加入稍后再看 (W)"
                                 })
-                                .disabled(later.pending)
+                                .disabled(pending)
                                 .on_click(cx.listener(|gallery, _, _, cx| gallery.toggle_later(cx))),
                         )
                     })

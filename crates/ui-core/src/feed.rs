@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     num::NonZeroU64,
     sync::Arc,
     time::{Duration, Instant},
@@ -14,6 +14,7 @@ use futures_util::{FutureExt, future::Shared};
 use gpui_kit::{App, Global, Pixels, Point, Task, Window, WindowId};
 use http::HeaderValue;
 
+use crate::accounts::AccountChanges;
 use crate::network::{Priority, ReadExecutor, ReadTask};
 use crate::{incognito::Incognito, services::LocalHistory};
 
@@ -30,6 +31,110 @@ impl PlatformBlocks {
     pub fn current(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_default()
     }
+}
+
+#[derive(Default)]
+pub struct WatchLater {
+    revision: u64,
+    added: VecDeque<VideoId>,
+    pending: HashSet<VideoId>,
+}
+
+impl Global for WatchLater {}
+
+impl WatchLater {
+    const CAPACITY: usize = 384;
+
+    fn key(id: &VideoId) -> VideoId {
+        id.bvid().map_or_else(|| id.clone(), |bv| VideoId::Bv(bv.into_owned()))
+    }
+
+    pub fn status(id: &VideoId, cx: &App) -> (bool, bool) {
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let Some(state) = cx.try_global::<Self>().filter(|state| state.revision == revision) else {
+            return (false, false);
+        };
+        let key = Self::key(id);
+        (state.added.contains(&key), state.pending.contains(&key))
+    }
+
+    pub fn removed(aids: &[NonZeroU64], cx: &mut App) {
+        if cx.try_global::<Self>().is_none_or(|state| state.added.is_empty()) {
+            return;
+        }
+        let ids: HashSet<_> = aids.iter().map(|&aid| Self::key(&VideoId::Av(aid))).collect();
+        cx.global_mut::<Self>().added.retain(|id| !ids.contains(id));
+    }
+
+    pub fn clear(cx: &mut App) {
+        if cx.try_global::<Self>().is_some_and(|state| !state.added.is_empty()) {
+            cx.global_mut::<Self>().added.clear();
+        }
+    }
+
+    pub fn begin(id: &VideoId, cx: &mut App) -> bool {
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let state = cx.default_global::<Self>();
+        if state.revision != revision {
+            *state = Self { revision, ..Self::default() };
+        }
+        state.pending.insert(Self::key(id))
+    }
+
+    pub fn finish(id: &VideoId, revision: u64, add: bool, success: bool, cx: &mut App) {
+        if revision != AccountChanges::revision(cx, Purpose::Main) {
+            return;
+        }
+        let state = cx.default_global::<Self>();
+        let key = Self::key(id);
+        if !state.pending.remove(&key) || !success {
+            return;
+        }
+        state.added.retain(|saved| *saved != key);
+        if add {
+            if state.added.len() == Self::CAPACITY {
+                state.added.pop_front();
+            }
+            state.added.push_back(key);
+        }
+    }
+}
+
+#[test]
+fn watch_later_shares_successful_changes_and_isolates_accounts() {
+    use gpui_kit::{TestAppContext, TestDispatcher};
+
+    let app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(|cx| {
+        let av = VideoId::Av(NonZeroU64::MIN);
+        let bv = VideoId::Bv(av.bvid().unwrap().into_owned());
+        assert!(WatchLater::begin(&av, cx));
+        assert!(!WatchLater::begin(&bv, cx));
+        assert_eq!(WatchLater::status(&bv, cx), (false, true));
+        WatchLater::finish(&av, 0, true, false, cx);
+        assert_eq!(WatchLater::status(&av, cx), (false, false));
+
+        assert!(WatchLater::begin(&av, cx));
+        WatchLater::finish(&av, 0, true, true, cx);
+        assert_eq!(WatchLater::status(&bv, cx), (true, false));
+        WatchLater::removed(&[NonZeroU64::MIN], cx);
+        assert_eq!(WatchLater::status(&bv, cx), (false, false));
+        assert!(WatchLater::begin(&av, cx));
+        WatchLater::finish(&av, 0, true, true, cx);
+        assert!(WatchLater::begin(&bv, cx));
+        WatchLater::finish(&bv, 0, false, false, cx);
+        assert_eq!(WatchLater::status(&av, cx), (true, false));
+        assert!(WatchLater::begin(&bv, cx));
+        WatchLater::finish(&bv, 0, false, true, cx);
+        assert_eq!(WatchLater::status(&av, cx), (false, false));
+
+        assert!(WatchLater::begin(&av, cx));
+        AccountChanges::notify(cx, Some(Purpose::Main));
+        assert_eq!(WatchLater::status(&bv, cx), (false, false));
+        assert!(WatchLater::begin(&bv, cx));
+        WatchLater::finish(&av, 0, true, true, cx);
+        assert_eq!(WatchLater::status(&bv, cx), (false, true));
+    });
 }
 
 pub type PreparedDetail = Shared<ReadTask<Option<(PlaybackAccount, VideoDetail)>>>;
@@ -201,11 +306,7 @@ impl BrowseIdentity {
     }
 
     fn current(cx: &App, purpose: Purpose) -> Self {
-        Self::for_purpose(
-            purpose,
-            crate::accounts::AccountChanges::revision(cx, purpose),
-            *cx.global::<Incognito>(),
-        )
+        Self::for_purpose(purpose, AccountChanges::revision(cx, purpose), *cx.global::<Incognito>())
     }
 
     fn for_purpose(purpose: Purpose, revision: u64, mode: Incognito) -> Self {
