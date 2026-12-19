@@ -95,24 +95,30 @@ impl AudioSlot {
         Some(Bytes::from(block.data[index..=last].to_vec()))
     }
 
+    fn take_block(&mut self, start: u64) -> Option<Block> {
+        if let Some(i) = self.blocks.iter().position(|b| b.start == start) {
+            return self.blocks.remove(i);
+        }
+        if self.blocks.len() < MAX_BLOCKS {
+            return Some(Block {
+                start,
+                data: vec![0; BLOCK].into_boxed_slice(),
+                valid: Vec::new(),
+            });
+        }
+        let i = self.blocks.iter().position(|b| b.start >= HEAD)?;
+        let mut block = self.blocks.remove(i)?;
+        block.start = start;
+        block.valid.clear();
+        Some(block)
+    }
+
     fn write(&mut self, mut offset: u64, mut data: &[u8]) {
         while !data.is_empty() {
             let index = (offset % BLOCK as u64) as usize;
             let start = offset - index as u64;
-            let mut block = if let Some(i) = self.blocks.iter().position(|b| b.start == start) {
-                self.blocks.remove(i).unwrap()
-            } else if self.blocks.len() == MAX_BLOCKS {
-                let i = self.blocks.iter().position(|b| b.start >= HEAD).unwrap();
-                let mut block = self.blocks.remove(i).unwrap();
-                block.start = start;
-                block.valid.clear();
-                block
-            } else {
-                Block {
-                    start,
-                    data: vec![0; BLOCK].into_boxed_slice(),
-                    valid: Vec::new(),
-                }
+            let Some(mut block) = self.take_block(start) else {
+                return;
             };
             let count = data.len().min(BLOCK - index);
             block.data[index..index + count].copy_from_slice(&data[..count]);
