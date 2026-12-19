@@ -62,8 +62,7 @@ impl TryFrom<Handoff> for Activation {
     }
 }
 
-fn startup_target() -> io::Result<HandoffTarget> {
-    let mut args = env::args_os().skip(1);
+fn startup_target(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<HandoffTarget> {
     let Some(first) = args.next() else {
         return Ok(HandoffTarget::Raise);
     };
@@ -73,6 +72,20 @@ fn startup_target() -> io::Result<HandoffTarget> {
     let uri = first.into_string().map_err(|_| invalid_link())?;
     if args.next().is_some() {
         return Err(invalid_link());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::path::Path::new(&uri).is_absolute() {
+            return Ok(HandoffTarget::LocalVideo(uri.into()));
+        }
+        if uri.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:")) {
+            return super::file_url_path(&uri).map(HandoffTarget::LocalVideo);
+        }
+        if let Some((route, query)) = uri.split_once('?')
+            && query.contains(' ')
+        {
+            return Ok(HandoffTarget::Link(format!("{route}?{}", query.replace(' ', "%20"))));
+        }
     }
     if uri.is_empty() || uri.eq_ignore_ascii_case(ROOT_URI) {
         Ok(HandoffTarget::Raise)
@@ -89,7 +102,7 @@ fn valid_token(token: &str) -> bool {
 }
 
 pub fn start() -> io::Result<Startup> {
-    let target = startup_target()?;
+    let target = startup_target(env::args_os().skip(1))?;
     let activation = Activation::try_from(Handoff {
         target: target.clone(),
         #[cfg(target_os = "linux")]
@@ -207,8 +220,8 @@ fn socket_name() -> io::Result<String> {
 
 #[cfg(target_os = "linux")]
 fn verify_peer(stream: &Stream) -> io::Result<()> {
-    let uid = rustix::process::geteuid().as_raw();
-    if stream.peer_creds()?.euid() == Some(uid) {
+    let Stream::UdSocket(socket) = stream;
+    if socket.inner().peer_cred()?.uid() == rustix::process::geteuid().as_raw() {
         Ok(())
     } else {
         Err(io::ErrorKind::PermissionDenied.into())
@@ -283,6 +296,34 @@ pub(in crate::desktop) fn remove_appimage_entry(images: &[&std::path::Path]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_launch_accepts_one_local_file_or_deep_link() {
+        let parse = |args: &[&str]| {
+            let target = startup_target(args.iter().map(std::ffi::OsString::from))?;
+            Activation::try_from(Handoff { target, token: None })
+        };
+        for input in ["/tmp/片 #20%.mp4", "file:///tmp/%E7%89%87%20%2320%25.mp4"] {
+            assert!(matches!(
+                parse(&[input]).unwrap().target,
+                Some(Target::LocalVideo(path)) if path == std::path::Path::new("/tmp/片 #20%.mp4")
+            ));
+        }
+        assert!(matches!(
+            parse(&["bilibili://space/42"]).unwrap().target,
+            Some(Target::Link(_))
+        ));
+        for query in ["KDE Plasma", "KDE%20Plasma"] {
+            let uri = format!("bilibili://search?keyword={query}");
+            assert!(matches!(
+                parse(&[&uri]).unwrap().target,
+                Some(Target::Link(app_core::links::LinkTarget::Page(url))) if url.query() == Some("keyword=KDE%20Plasma")
+            ));
+        }
+        assert!(parse(&["file://remote/tmp/a.mp4"]).is_err());
+        assert!(parse(&["/tmp/a.mp4", "/tmp/b.mp4"]).is_err());
+    }
 
     #[test]
     fn ordinary_launch_restores_the_session_and_later_raises_still_focus() {

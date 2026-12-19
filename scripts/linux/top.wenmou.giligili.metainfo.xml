@@ -43,12 +43,8 @@
     <content_attribute id="social-info">intense</content_attribute>
   </content_rating>
   <releases>
-    <release version="0.1.19" date="2026-12-17">
-      <url type="details">https://github.com/mengdehong/GiliGili/releases/tag/v0.1.19</url>
-      <description>
-        <p>Fixed loading for some groups of followed creators.</p>
-        <p xml:lang="zh_CN">修复了部分关注分组无法加载的问题。</p>
-      </description>
+    <release version="@VERSION@" date="@DATE@">
+      <url type="details">https://github.com/mengdehong/GiliGili/releases/tag/v@VERSION@</url>
     </release>
   </releases>
 </component>

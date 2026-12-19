@@ -1,22 +1,11 @@
 use std::{fs, io, path::Path};
 
 #[cfg(any(target_os = "linux", windows))]
-const FORMATS: &[(&str, &[&str])] = &[
-    ("video/mp4", &["mp4", "m4v", "f4v"]),
-    ("video/matroska", &["mkv"]),
-    ("video/matroska-3d", &["mk3d"]),
-    ("video/webm", &["webm"]),
-    ("video/quicktime", &["mov", "qt"]),
-    ("video/vnd.avi", &["avi"]),
-    ("video/mpeg", &["mpeg", "mpg", "mpe", "vob"]),
-    ("video/mp2t", &["ts", "m2ts", "mts"]),
-    ("video/x-ms-wmv", &["wmv"]),
-    ("video/x-flv", &["flv"]),
-    ("video/ogg", &["ogv"]),
-    ("video/3gpp", &["3gp", "3gpp"]),
-    ("video/3gpp2", &["3g2", "3gp2"]),
-    ("application/vnd.rn-realmedia", &["rm", "rmvb"]),
-];
+fn formats() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("video.types")
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+}
 
 pub fn validate_path(path: &Path) -> io::Result<()> {
     validate_path_syntax(path)?;
@@ -47,14 +36,14 @@ pub(super) use association::remove_appimage_entry;
 
 #[cfg(target_os = "linux")]
 mod association {
-    use super::{FORMATS, fs, io};
+    use super::{formats, fs, io};
     use crate::desktop::{MIME_ASSOCIATIONS, desktop_entry_path, links::OPEN_FILE, write_desktop_entry};
     use gio_unix::{DesktopAppInfo, prelude::AppInfoExt};
 
     const DESKTOP_ID: &str = "giligili-local-video.desktop";
 
     fn mime_types() -> String {
-        FORMATS.iter().flat_map(|(mime, _)| [*mime, ";"]).collect()
+        formats().flat_map(|(mime, _)| [mime, ";"]).collect()
     }
 
     pub fn enabled() -> io::Result<bool> {
@@ -73,9 +62,7 @@ mod association {
         let result = DesktopAppInfo::from_filename(&path)
             .ok_or_else(|| io::Error::other("系统无法读取 GiliGili 的视频桌面入口"))
             .and_then(|app| {
-                FORMATS
-                    .iter()
-                    .try_for_each(|(mime, _)| app.add_supports_type(mime).map_err(io::Error::other))
+                formats().try_for_each(|(mime, _)| app.add_supports_type(mime).map_err(io::Error::other))
             });
         if result.is_err() && !registered {
             let _ = unregister();
@@ -95,9 +82,7 @@ mod association {
     fn unregister() -> io::Result<()> {
         let path = desktop_entry_path(DESKTOP_ID)?;
         let associations = DesktopAppInfo::from_filename(&path).map_or(Ok(()), |app| {
-            FORMATS
-                .iter()
-                .try_for_each(|(mime, _)| app.remove_supports_type(mime).map_err(io::Error::other))
+            formats().try_for_each(|(mime, _)| app.remove_supports_type(mime).map_err(io::Error::other))
         });
         let removed = match fs::remove_file(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -109,7 +94,7 @@ mod association {
 
 #[cfg(windows)]
 mod association {
-    use super::{FORMATS, io};
+    use super::{formats, io};
     use crate::desktop::links::OPEN_FILE;
     use std::{env, ffi::OsString, ptr};
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
@@ -158,8 +143,8 @@ mod association {
         handler.set_value("FriendlyTypeName", &"GiliGili 视频")?;
         let (open, _) = handler.create_subkey(r"shell\open\command")?;
         open.set_value("", &command)?;
-        for (_, extensions) in FORMATS {
-            for extension in *extensions {
+        for (_, extensions) in formats() {
+            for extension in extensions.split_ascii_whitespace() {
                 let (candidates, _) = classes.create_subkey(open_with_key(extension))?;
                 candidates.set_value(PROG_ID, &"")?;
             }
@@ -168,8 +153,8 @@ mod association {
     }
 
     fn unregister(classes: &RegKey) -> io::Result<()> {
-        for (_, extensions) in FORMATS {
-            for extension in *extensions {
+        for (_, extensions) in formats() {
+            for extension in extensions.split_ascii_whitespace() {
                 if let Some(candidates) =
                     present(classes.open_subkey_with_flags(open_with_key(extension), KEY_SET_VALUE))?
                 {

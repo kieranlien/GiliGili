@@ -65,7 +65,7 @@ pub(crate) fn can_register_associations() -> bool {
     #[cfg(windows)]
     return matches!(platform::package::is_packaged(), Ok(false));
     #[cfg(not(windows))]
-    true
+    platform::flatpak_id().is_none()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
