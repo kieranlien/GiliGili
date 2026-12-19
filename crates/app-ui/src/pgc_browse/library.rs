@@ -1528,7 +1528,7 @@ mod tests {
     }
 
     #[test]
-    fn continue_following_keeps_vertical_scroll_on_the_page() {
+    fn continue_following_scrolls_with_the_wheel_and_preserves_trackpad_direction() {
         use gpui_kit::{ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, TouchPhase};
 
         struct Page(ScrollHandle, ScrollHandle);
@@ -1563,22 +1563,22 @@ mod tests {
             cx.run_until_parked();
         };
         scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1.)));
-        let top = page.offset().y;
-        assert!(top < px(0.));
-        assert_eq!(rail.offset().x, px(0.));
+        let left = rail.offset().x;
+        assert!(left < px(0.));
+        assert_eq!(page.offset().y, px(0.));
         scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(-30.), px(-3.))));
-        assert_eq!(rail.offset().x, px(-30.));
-        assert_eq!(page.offset().y, top);
+        assert_eq!(rail.offset().x, left - px(30.));
+        assert_eq!(page.offset().y, px(0.));
         scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(-1.), px(-25.))));
-        assert_eq!(rail.offset().x, px(-30.));
-        assert!(page.offset().y < top);
+        assert_eq!(rail.offset().x, left - px(30.));
+        assert!(page.offset().y < px(0.));
         let top = page.offset().y;
         scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1000., 0.)));
         assert_eq!(rail.offset().x, -rail.max_offset().x);
         scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1., 0.)));
         assert_eq!(page.offset().y, top);
-        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., 1000.)));
-        assert_eq!(page.offset().y, px(0.));
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1.)));
+        assert!(page.offset().y < top);
         assert_eq!(rail.offset().x, -rail.max_offset().x);
     }
 

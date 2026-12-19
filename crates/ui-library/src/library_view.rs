@@ -677,6 +677,52 @@ mod tests {
     }
 
     #[test]
+    fn history_preview_scrolls_over_video_cards() {
+        use gpui_kit::{ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, point, px};
+        let mut app = library_app(Incognito::Off);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = app.add_window_view(|window, cx| {
+            window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
+            let view = cx.new(|cx| {
+                let list = LibraryList::History;
+                let mut view = LibraryView::new(LibraryVisit::new(list), true, window, cx);
+                view.scroll = scroll.clone();
+                let mut page = page(1..=20, 0);
+                for (index, item) in page.items.iter_mut().enumerate() {
+                    item.key = Some(ListKey::History(app_core::list::HistoryKey {
+                        business: "archive".into(),
+                        kid: NonZeroU64::new(index as u64 + 1).unwrap(),
+                    }));
+                }
+                view.contents = Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
+                view
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(scroll.max_offset().x > px(0.));
+        let position = scroll.bounds().origin + point(px(40.), px(60.));
+        cx.simulate_mouse_move(position, None, Default::default());
+        for (source, delta) in [
+            (ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(-50.), px(0.)))),
+            (ScrollSource::Wheel, ScrollDelta::Lines(point(-1., 0.))),
+            (ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1.))),
+            (ScrollSource::Pointer, ScrollDelta::Pixels(point(px(0.), px(-15.)))),
+        ] {
+            let before = scroll.offset().x;
+            cx.simulate_event(ScrollEvent {
+                position,
+                source,
+                delta,
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            assert!(scroll.offset().x < before, "{source:?} {delta:?}");
+        }
+    }
+
+    #[test]
     fn guest_history_opens_from_preview_and_full_list_with_progress() {
         use std::{cell::RefCell, rc::Rc};
 

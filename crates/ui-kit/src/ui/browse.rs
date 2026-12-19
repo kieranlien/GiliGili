@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use gpui_kit::{
     AnimationExt, AnyElement, App, AvailableSpace, Axis, ClickEvent, Div, ElementId, Pixels, Rems,
-    RenderOnce, Rgba, ScrollHandle, SharedString, Stateful, Window,
+    RenderOnce, Rgba, ScrollHandle, ScrollSource, SharedString, Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -508,7 +508,7 @@ impl RenderOnce for ScrollStrip {
             })
             .id(self.id);
         let strip = match self.placement {
-            StripPlacement::InPage => horizontal_strip(strip, viewport, &scroll),
+            StripPlacement::InPage => horizontal_viewport(strip, viewport, &scroll),
             StripPlacement::Standalone => standalone_strip(strip, viewport, &scroll),
         };
         strip
@@ -518,6 +518,14 @@ impl RenderOnce for ScrollStrip {
 }
 
 pub fn horizontal_strip(
+    strip: Stateful<Div>,
+    viewport: Stateful<Div>,
+    scroll: &ScrollHandle,
+) -> Stateful<Div> {
+    with_horizontal_wheel(horizontal_viewport(strip, viewport, scroll), scroll)
+}
+
+fn horizontal_viewport(
     strip: Stateful<Div>,
     viewport: Stateful<Div>,
     scroll: &ScrollHandle,
@@ -539,13 +547,17 @@ fn standalone_strip(
             .restrict_scroll_to_axis()
             .track_scroll(scroll),
     );
+    with_horizontal_wheel(strip, scroll)
+}
+
+fn with_horizontal_wheel(strip: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
     let scroll = scroll.clone();
     strip
         .child(ScrollableMask::vertical_wheel(&scroll))
         .on_scroll(move |event, window, cx| {
             let delta = event.delta.pixel_delta(window.line_height());
             if event.delta.precise()
-                && !event.source.is_trackpad()
+                && matches!(event.source, ScrollSource::Wheel | ScrollSource::Pointer)
                 && delta.x == px(0.)
                 && scroll_by(&scroll, delta.y, window)
             {
@@ -646,9 +658,7 @@ fn scroll_arrow(scroll: &ScrollHandle, edge: Edge, palette: Palette) -> impl Int
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
-    use gpui_kit::{
-        Context, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, canvas, point,
-    };
+    use gpui_kit::{Context, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, canvas, point};
     use super::*;
 
     #[cfg(debug_assertions)]

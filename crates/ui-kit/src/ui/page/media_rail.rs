@@ -260,16 +260,16 @@ mod tests {
     }
 
     #[test]
-    fn vertical_wheels_scroll_the_page_and_horizontal_wheels_scroll_only_the_rail() {
+    fn wheel_scrolls_the_rail_until_each_edge_and_trackpad_keeps_its_axis() {
         use gpui_kit::{
             ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, TouchPhase, Window,
             point,
         };
 
-        struct Page(ScrollHandle, ScrollHandle);
+        struct Page(ScrollHandle, ScrollHandle, usize);
         impl Render for Page {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 2), 1., &self.1, 15);
+                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 2), 1., &self.1, self.2);
                 div()
                     .id("page")
                     .w(px(650.))
@@ -287,7 +287,7 @@ mod tests {
         app.update(gpui_kit::init);
         let page = ScrollHandle::new();
         let rail = ScrollHandle::new();
-        let (_, cx) = app.add_window_view(|_, _| Page(page.clone(), rail.clone()));
+        let (view, cx) = app.add_window_view(|_, _| Page(page.clone(), rail.clone(), 15));
         cx.run_until_parked();
         let mut scroll = |source, delta| {
             cx.simulate_event(ScrollEvent {
@@ -299,23 +299,50 @@ mod tests {
             });
             cx.run_until_parked();
         };
-        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1.)));
-        let top = page.offset().y;
-        assert!(top < px(0.));
-        assert_eq!(rail.offset().x, px(0.));
+        let down = ScrollDelta::Lines(point(0., -1.));
+        scroll(ScrollSource::Wheel, down);
+        let first = rail.offset().x;
+        assert!(first < px(0.));
+        assert_eq!(page.offset().y, px(0.));
         scroll(ScrollSource::Wheel, ScrollDelta::Pixels(point(px(0.), px(-10.))));
-        assert_eq!(page.offset().y, top - px(10.));
-        assert_eq!(rail.offset().x, px(0.));
+        assert_eq!(rail.offset().x, first - px(10.));
+        assert_eq!(page.offset().y, px(0.));
+        scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(0.), px(-5.))));
+        assert_eq!(rail.offset().x, first - px(10.));
+        assert_eq!(page.offset().y, px(-5.));
         let top = page.offset().y;
         scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1., 0.)));
-        assert!(rail.offset().x < px(0.));
+        assert!(rail.offset().x < first - px(10.));
         assert_eq!(page.offset().y, top);
-        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1000., 0.)));
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1000.)));
         assert_eq!(rail.offset().x, -rail.max_offset().x);
         assert_eq!(page.offset().y, top);
-        scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(0.), px(5.))));
+        scroll(ScrollSource::Wheel, down);
+        assert!(page.offset().y < top);
+        assert_eq!(rail.offset().x, -rail.max_offset().x);
+        let top = page.offset().y;
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., 1000.)));
+        assert_eq!(rail.offset().x, px(0.));
+        assert_eq!(page.offset().y, top);
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., 1.)));
         assert!(page.offset().y > top);
-        assert_eq!(rail.offset().x, -rail.max_offset().x);
+        assert_eq!(rail.offset().x, px(0.));
+        view.update(cx, |view, cx| {
+            view.2 = 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(rail.max_offset().x, px(0.));
+        let top = page.offset().y;
+        cx.simulate_event(ScrollEvent {
+            position: rail.bounds().center(),
+            source: ScrollSource::Wheel,
+            delta: down,
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(page.offset().y < top);
     }
 
     #[test]
