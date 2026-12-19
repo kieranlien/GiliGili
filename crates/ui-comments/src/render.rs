@@ -1495,7 +1495,9 @@ impl CommentsView {
             .active(move |button| button.bg(accent.opacity(0.18)))
             .focus_visible(move |button| {
                 button.shadow(vec![
-                    gpui_kit::BoxShadow::new(px(0.), px(0.), accent.into()).spread_radius(px(1.)),
+                    gpui_kit::BoxShadow::new(px(0.), px(0.), accent.into())
+                        .spread_radius(px(1.))
+                        .inset(),
                 ])
             })
             .styles(|styles| styles.disabled(|button| button.opacity(0.5).cursor_default()))
