@@ -221,6 +221,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    opening_external_target: bool,
     page_fade: navigation::chrome::PageFade,
     theater_view: Option<TheaterView>,
     playback_return: navigation::PlaybackReturn,
@@ -487,6 +488,7 @@ impl MainView {
             swipe_cue: cx.new(|_| SwipeCue::default()),
             scale_feedback: cx.new(|_| ui::feedback::Feedback::default()),
             background_playback: None,
+            opening_external_target: false,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
             live_preview: None,
@@ -1530,7 +1532,14 @@ impl MainView {
     ) -> R {
         self.transition_route(transition, window, cx, |view, window, cx| {
             let (route, subpage, value) = build(view, window, cx);
-            view.history.push_at(route, subpage);
+            if std::mem::take(&mut view.opening_external_target)
+                && matches!(route, Route::Detail { .. })
+                && subpage.is_none()
+            {
+                view.history.replace_current(route);
+            } else {
+                view.history.push_at(route, subpage);
+            }
             value
         })
     }
@@ -2803,7 +2812,8 @@ fn run_with<B: Backend + 'static>(
                     let _ = presented.try_send(());
                 });
                 cx.new(|cx| {
-                    let view = MainView::new(startup, settings_error, true, window, cx);
+                    let mut view = MainView::new(startup, settings_error, true, window, cx);
+                    view.opening_external_target = opening_external_target;
                     started(window, cx);
                     view
                 })
@@ -2816,6 +2826,7 @@ fn run_with<B: Backend + 'static>(
             }
             if background {
                 return;
+        let opening_external_target = !activations.is_empty();
             }
             cx.update(|cx| {
                 desktop::Desktop::listen(activations, cx);
