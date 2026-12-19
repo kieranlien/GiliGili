@@ -98,6 +98,7 @@ impl Progress {
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cursor {
+    Local(NonZeroU64),
     Page(NonZeroU32),
     History(HistoryPosition),
 }

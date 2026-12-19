@@ -18,6 +18,17 @@ use super::{HistoryStore, ANONYMOUS_ACCOUNT, account_uid};
 const COMPLETED_MS: i64 = -1;
 
 const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS media_metadata (
+        bvid TEXT NOT NULL, part INTEGER NOT NULL, title TEXT NOT NULL, cover_url TEXT,
+        author_mid INTEGER, author_name TEXT NOT NULL, duration_secs INTEGER, updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (bvid,part)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS media_updated ON media_metadata(updated_at_ms);
+    CREATE TRIGGER IF NOT EXISTS trim_metadata AFTER INSERT ON media_metadata
+    WHEN NEW.rowid % 128 = 0 BEGIN
+        DELETE FROM media_metadata WHERE rowid IN (SELECT rowid FROM media_metadata ORDER BY updated_at_ms DESC LIMIT -1 OFFSET 10000);
+    END;
     CREATE TABLE IF NOT EXISTS playback_resume (
         account_uid TEXT NOT NULL,
         bvid TEXT NOT NULL,
@@ -83,10 +94,118 @@ pub(super) fn migrate(transaction: &Transaction<'_>) -> Result<()> {
              ALTER TABLE playback_activity ADD COLUMN watched_at_ms INTEGER;",
         )?;
     }
+    transaction.execute_batch(
+        "CREATE INDEX IF NOT EXISTS activity_owner ON playback_activity(account_uid,recency);
+         CREATE INDEX IF NOT EXISTS activity_media ON playback_activity(bvid,part)",
+    )?;
     Ok(())
 }
 
 impl PlaybackHistory for HistoryStore {
+    fn save_metadata(&self, detail: &app_core::VideoDetail, part: NonZeroU32) -> HistoryResult<()> {
+        let duration = detail.parts.iter().find(|p| p.number == part).and_then(|p| p.duration);
+        self.connection.execute(
+            "INSERT OR REPLACE INTO media_metadata VALUES(?,?,?,?,?,?,?,?)",
+            params![
+                detail.bvid.as_str(),
+                part,
+                detail.title,
+                detail.cover,
+                detail.owner_id,
+                detail.owner,
+                duration.map(|d| d.as_secs()),
+                Utc::now().timestamp_millis()
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn guest_history(
+        &self,
+        keyword: &str,
+        before: Option<NonZeroU64>,
+    ) -> HistoryResult<app_core::list::ListPage> {
+        use app_core::{
+            links::{LinkTarget, VideoLink, VideoId},
+            list::{ListItem, ListPage, ListKey, HistoryKey, Progress, Cursor},
+        };
+        const PAGE_SIZE: usize = 40;
+        let mut query = self.connection.prepare(
+            "SELECT a.recency, a.bvid, a.part, a.position_ms, a.watched_at_ms,
+                    coalesce(m.title,a.bvid), m.cover_url, m.author_mid,
+                    coalesce(m.author_name,''), m.duration_secs
+             FROM playback_activity a LEFT JOIN media_metadata m USING(bvid,part)
+             WHERE account_uid=?1 AND a.recency < ?2
+               AND (?3='' OR instr(lower(a.bvid),lower(?3)) OR instr(lower(m.title),lower(?3))
+                    OR instr(lower(m.author_name),lower(?3)))
+             ORDER BY a.recency DESC LIMIT ?4",
+        )?;
+        let mut rows = query.query(params![
+            ANONYMOUS_ACCOUNT,
+            before.map(|v| i64::try_from(v.get())).transpose()?.unwrap_or(i64::MAX),
+            keyword.trim(),
+            PAGE_SIZE + 1
+        ])?;
+        let mut items = Vec::new();
+        let mut last = None;
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            if items.len() == PAGE_SIZE {
+                next = last.map(Cursor::Local);
+                break;
+            }
+            let kid: NonZeroU64 = row.get(0)?;
+            last = Some(kid);
+            let bvid = Bvid::try_from(row.get::<_, String>(1)?)?;
+            let part = row.get(2)?;
+            let progress = match read_progress(row, 3)? {
+                WatchProgress::At(d) => Progress::Elapsed(d),
+                WatchProgress::Completed => Progress::Completed,
+            };
+            items.push(ListItem {
+                title: row.get(5)?,
+                subtitle: row.get(8)?,
+                cover: row.get(6)?,
+                owner_id: row.get(7)?,
+                duration: row.get::<_, Option<u64>>(9)?.map(Duration::from_secs),
+                viewed_at: row.get::<_, Option<i64>>(4)?.and_then(DateTime::from_timestamp_millis),
+                progress: Some(progress),
+                key: Some(ListKey::History(HistoryKey { business: bvid.as_str().into(), kid })),
+                target: Some(LinkTarget::Video(VideoLink {
+                    id: VideoId::Bv(bvid),
+                    part: Some(part),
+                    start: Some(progress.start()),
+                })),
+                queueable: true,
+            });
+        }
+        Ok(ListPage { items, next, categories: None })
+    }
+
+    fn delete_guest_history(&self, keys: Option<&[app_core::list::HistoryKey]>) -> HistoryResult<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        if let Some(keys) = keys {
+            for key in keys {
+                tx.execute(
+                    "DELETE FROM playback_resume WHERE account_uid=?1 AND bvid=?2
+                     AND part=(SELECT part FROM playback_activity
+                               WHERE account_uid=?1 AND bvid=?2 AND recency=?3)",
+                    params![ANONYMOUS_ACCOUNT, key.business, key.kid],
+                )?;
+                tx.execute(
+                    "DELETE FROM playback_activity WHERE account_uid=?1 AND bvid=?2 AND recency=?3",
+                    params![ANONYMOUS_ACCOUNT, key.business, key.kid],
+                )?;
+            }
+        } else {
+            tx.execute("DELETE FROM playback_resume WHERE account_uid=?", [ANONYMOUS_ACCOUNT])?;
+            tx.execute("DELETE FROM playback_activity WHERE account_uid=?", [ANONYMOUS_ACCOUNT])?;
+        }
+        tx.execute("DELETE FROM media_metadata WHERE NOT EXISTS(SELECT 1 FROM playback_activity a WHERE a.bvid=media_metadata.bvid AND a.part=media_metadata.part)",[])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn playback_settings(&self) -> HistoryResult<PlaybackSettings> {
         Ok(self
             .connection
@@ -113,9 +232,8 @@ impl PlaybackHistory for HistoryStore {
             .connection
             .query_row(
                 "SELECT cid, part, position_ms, rowid FROM playback_resume
-                 WHERE account_uid IN (?1, ?2) AND bvid = ?3 AND cid IS NOT NULL
-                 ORDER BY account_uid = ?1 DESC LIMIT 1",
-                params![account.as_ref(), ANONYMOUS_ACCOUNT, bvid.as_str()],
+                 WHERE account_uid = ?1 AND bvid = ?2 AND cid IS NOT NULL",
+                params![account.as_ref(), bvid.as_str()],
                 |row| Ok((row.get(3)?, read_local_watch(row)?)),
             )
             .optional()?;

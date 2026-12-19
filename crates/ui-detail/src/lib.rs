@@ -205,12 +205,15 @@ impl PlaybackStart {
     }
 }
 
+const PLAYBACK_ACCOUNT_HINT: &str = "可仅将账号用于「视频取流」，推荐和观看记录可保持游客模式。";
+
 #[derive(Clone)]
 struct ReadyVideo {
     detail: Arc<VideoDetail>,
     start: Result<PlaybackStart, String>,
     saved: Result<Option<ResumePoint>, String>,
     saved_revision: u64,
+    metadata_saved: Option<NonZeroU32>,
 }
 
 impl ReadyVideo {
@@ -225,6 +228,7 @@ impl ReadyVideo {
             detail: Arc::new(detail),
             start,
             saved,
+            metadata_saved: None,
             saved_revision: AccountChanges::revision(cx, Purpose::History),
         }
     }
@@ -1944,6 +1948,18 @@ impl DetailView {
         let Load::Ready(video) = &mut self.detail else {
             return None;
         };
+        if !video.detail.interactive
+            && let Ok(start) = &video.start
+            && video.metadata_saved != Some(start.part)
+            && !matches!(progress,WatchProgress::At(position) if position.is_zero())
+        {
+            let store = cx.global::<LocalHistory>().store();
+            if let Ok(store) = store
+                && let Ok(()) = store.save_metadata(&video.detail, start.part)
+            {
+                video.metadata_saved = Some(start.part);
+            }
+        }
         let error = if video.detail.interactive {
             None
         } else if let Some(watch) = &mut self.watch {
@@ -3021,7 +3037,12 @@ impl DetailView {
                         ui::notice(
                             Palette::DARK,
                             restriction.explanation().trim_end_matches('。'),
-                            None,
+                            matches!(
+                                restriction,
+                                app_core::streams::PlaybackRestriction::Membership
+                                    | app_core::streams::PlaybackRestriction::EarlyAccess
+                            )
+                            .then_some(PLAYBACK_ACCOUNT_HINT),
                         )
                         .children(self.preview_account_action(restriction, cx))
                         .children(self.official_episode_button())
@@ -3031,10 +3052,15 @@ impl DetailView {
             }
             Playback::Failed { error: RequestError::SignIn(_), .. } => stage
                 .child(
-                    ui::status(Palette::DARK, ui::Notice::SignIn, "登录后播放", None)
-                        .child(ui_account::login_button("login-play", Purpose::Playback, cx, Self::play))
-                        .children(self.official_episode_button())
-                        .size_full(),
+                    ui::status(
+                        Palette::DARK,
+                        ui::Notice::SignIn,
+                        "登录后播放",
+                        Some(PLAYBACK_ACCOUNT_HINT),
+                    )
+                    .child(ui_account::login_button("login-play", Purpose::Playback, cx, Self::play))
+                    .children(self.official_episode_button())
+                    .size_full(),
                 )
                 .into_any_element(),
         };

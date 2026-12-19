@@ -102,7 +102,7 @@ impl Purpose {
     pub fn description(self) -> &'static str {
         match self {
             Self::Main => "用于个人资料、动态、私信、关注、收藏和视频互动。",
-            Self::History => "用于查看、管理和同步 B 站观看记录。游客模式下仅在本机保存进度。",
+            Self::History => "用于查看、管理和同步 B 站观看记录。游客模式下仅在本机保存观看记录和进度。",
             Self::Recommendations => {
                 "用于首页、相关推荐、番剧影视浏览、直播发现和站内搜索。可选择游客模式。"
             }
@@ -114,7 +114,14 @@ impl Purpose {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Buvid(String);
+pub struct Buvid(String, Option<GuestSession>);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct GuestSession {
+    buvid4: String,
+    b_nut: Option<u64>,
+    updated_at: u64,
+}
 
 impl Buvid {
     pub fn parse(value: &str) -> Option<Self> {
@@ -124,7 +131,43 @@ impl Buvid {
             && value
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
-        .then(|| Self(value.to_owned()))
+        .then(|| Self(value.to_owned(), None))
+    }
+
+    pub fn with_guest(mut self, fourth: &str, nut: Option<u64>, updated_at: u64) -> Option<Self> {
+        if fourth.is_empty()
+            || fourth.len() > 256
+            || !fourth
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.+/=".contains(&b))
+        {
+            return None;
+        }
+        self.1 = Some(GuestSession { buvid4: fourth.into(), b_nut: nut, updated_at });
+        Some(self)
+    }
+
+    pub fn stored(&self) -> String {
+        match &self.1 {
+            None => self.0.clone(),
+            Some(session) => format!(
+                "{}:{}:{}:{}",
+                self.0,
+                session.buvid4,
+                session.b_nut.unwrap_or_default(),
+                session.updated_at
+            ),
+        }
+    }
+
+    pub fn from_stored(value: &str) -> Option<Self> {
+        let Some((id, rest)) = value.split_once(':') else {
+            return Self::parse(value);
+        };
+        let (fourth, rest) = rest.split_once(':')?;
+        let (nut, time) = rest.split_once(':')?;
+        let nut = nut.parse().ok()?;
+        Self::parse(id)?.with_guest(fourth, (nut != 0).then_some(nut), time.parse().ok()?)
     }
 
     pub fn as_str(&self) -> &str {
@@ -133,10 +176,19 @@ impl Buvid {
 
     #[expect(
         clippy::expect_used,
-        reason = "Buvid contains only ASCII alphanumerics, hyphens, and underscores"
+        reason = "Guest identifiers validate cookie bytes at input"
     )]
     fn guest_cookie_header(&self) -> HeaderValue {
-        HeaderValue::from_str(&format!("buvid3={}", self.as_str())).expect("validated buvid")
+        let mut value = format!("buvid3={}", self.as_str());
+        if let Some(session) = &self.1 {
+            value.push_str(&format!("; buvid4={}", session.buvid4));
+            if let Some(nut) = session.b_nut {
+                value.push_str(&format!("; b_nut={nut}"));
+            }
+        }
+        let mut header = HeaderValue::from_str(&value).expect("validated buvid");
+        header.set_sensitive(true);
+        header
     }
 }
 
@@ -396,6 +448,7 @@ pub trait Accounts: AccountReader {
     fn login(&self, request: LoginRequest, session: &Session) -> Result<LoginOutcome, String>;
     fn forget(&self, mid: NonZeroU64) -> Result<bool, String>;
     fn forget_session(&self, session: &Session) -> Result<bool, String>;
+    fn initialize_guest(&self, previous: Option<&Buvid>, next: &Buvid) -> Result<bool, String>;
     fn set_buvid(&self, identity: Identity, value: Option<&Buvid>) -> Result<(), String>;
 
     fn select_identity(
@@ -469,6 +522,35 @@ impl AccountSelection {
         match self {
             Self { identity: Identity::Saved(_), session: None, .. } => Err(missing.into()),
             Self { session, buvid, .. } => Ok((session, buvid)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct GuestBootstrap(std::sync::Mutex<Option<std::time::Instant>>);
+
+impl GuestBootstrap {
+    pub fn cookie(
+        &self,
+        repositories: &dyn crate::Repositories,
+        fetch: impl FnOnce(Option<Buvid>) -> Result<Buvid, AuthError>,
+    ) -> Result<Option<HeaderValue>, String> {
+        let mut failure = self.0.lock().map_err(|_| "游客会话不可用")?;
+        let store = repositories.accounts()?;
+        let current = store.buvid(Identity::Guest)?;
+        if current.as_ref().is_some_and(|id| id.1.is_some())
+            || failure.is_some_and(|t| t.elapsed() < std::time::Duration::from_mins(5))
+        {
+            return Ok(account_cookie(None, current.as_ref()));
+        }
+        *failure = Some(std::time::Instant::now());
+        let next = fetch(current.clone()).map_err(|e| e.to_string())?;
+        let saved = store.initialize_guest(current.as_ref(), &next)?;
+        *failure = None;
+        if saved {
+            Ok(account_cookie(None, Some(&next)))
+        } else {
+            Ok(account_cookie(None, store.buvid(Identity::Guest)?.as_ref()))
         }
     }
 }

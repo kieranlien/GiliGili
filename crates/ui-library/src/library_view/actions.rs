@@ -313,9 +313,14 @@ impl LibraryView {
     }
 
     pub(super) fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.action_account(cx) else {
+        let account = self.action_account(cx);
+        if account.is_none()
+            && (!self.local_history()
+                || self.actions.working()
+                || !matches!(change, Change::ClearHistory | Change::RemoveHistory(_)))
+        {
             return;
-        };
+        }
         match &change {
             Change::RemoveLater(aids) | Change::TransferLater(aids, _, _) if aids.is_empty() => {
                 return;
@@ -324,10 +329,17 @@ impl LibraryView {
             _ => {}
         }
         let Some((title, detail, action)) = change.confirm() else {
-            self.submit_change(change, account, window, cx);
+            if let Some(account) = account {
+                self.submit_change(change, account, window, cx);
+            }
             return;
         };
         let revision = self.account_revision;
+        let title = if account.is_none() && matches!(change, Change::ClearHistory) {
+            "清空本机全部游客观看记录和续播进度？".into()
+        } else {
+            title
+        };
         let answer = confirm(window, cx, title, detail, action);
         self.actions.work = Some(cx.spawn_in(window, async move |view, cx| {
             let confirmed = answer.recv().await == Ok(true);
@@ -338,7 +350,29 @@ impl LibraryView {
                 }
                 view.actions.work = None;
                 if confirmed {
-                    view.submit_change(change, account, window, cx);
+                    if let Some(account) = account {
+                        view.submit_change(change, account, window, cx);
+                    } else {
+                        let operation = change.clone();
+                        view.run_action(
+                            window,
+                            cx,
+                            move |api| {
+                                let keys = match &operation {
+                                    Change::RemoveHistory(keys) => Some(keys.as_slice()),
+                                    Change::ClearHistory => None,
+                                    _ => return Err(RequestError::Unavailable("不支持此操作".into())),
+                                };
+                                api.history()
+                                    .map_err(RequestError::Unavailable)?
+                                    .delete_guest_history(keys)
+                                    .map_err(|_| RequestError::Unavailable("无法删除本机记录".into()))
+                            },
+                            move |view, result, window, cx| {
+                                view.complete_change(change, result, window, cx)
+                            },
+                        );
+                    }
                 } else {
                     cx.notify();
                 }

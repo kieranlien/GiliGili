@@ -85,6 +85,7 @@ pub trait Remote:
     + Sync
 {
     fn set_network(&self, prefs: &NetworkPrefs);
+    fn configure_guest(&mut self, repositories: Arc<dyn Repositories>);
 }
 
 pub trait Repositories: Send + Sync {
@@ -107,14 +108,16 @@ pub struct Application {
 
 impl Application {
     pub fn new(
-        remote: impl Remote + 'static,
+        mut remote: impl Remote + 'static,
         repositories: impl Repositories + 'static,
         backup: impl backup::BackupTransfer + 'static,
         offline: impl offline::OfflineFiles + 'static,
     ) -> Self {
+        let repositories = Arc::new(repositories);
+        remote.configure_guest(repositories.clone());
         Self {
             remote: Arc::new(remote),
-            repositories: Arc::new(repositories),
+            repositories,
             backup: Arc::new(backup),
             offline: Arc::new(offline),
             bandwidth: Arc::default(),

@@ -189,7 +189,7 @@ pub(super) fn video_choices(
                 QualityAvailability::Playable => None,
                 QualityAvailability::Membership if member => Some("未提供可播流"),
                 QualityAvailability::Membership => Some("大会员"),
-                QualityAvailability::SignIn => Some("需登录"),
+                QualityAvailability::SignIn => Some("取流需登录"),
                 QualityAvailability::Unavailable => Some("未提供可播流"),
             };
             QualityChoice {
@@ -208,7 +208,7 @@ pub(super) fn video_choices(
                 .flatten()
                 .map(|(uid, name)| QualityChoice {
                     action: QualityAction::Account(uid),
-                    label: format!("切换取流 · {name}").into(),
+                    label: format!("仅切换取流 · {name}").into(),
                     audio: None,
                     unavailable: false,
                 }),

@@ -104,7 +104,69 @@ pub struct LocalBlacklist {
     blocked_search_users: BTreeSet<NonZeroU64>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct MediaMetadata {
+    bvid: app_core::links::Bvid,
+    part: std::num::NonZeroU32,
+    title: String,
+    cover: Option<String>,
+    author_mid: Option<NonZeroU64>,
+    author_name: String,
+    duration: Option<u64>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
 impl HistoryStore {
+    pub fn backup_metadata(&self) -> HistoryResult<Vec<MediaMetadata>> {
+        let mut query=self.connection.prepare("SELECT bvid,part,title,cover_url,author_mid,author_name,duration_secs,updated_at_ms FROM media_metadata ORDER BY updated_at_ms DESC LIMIT 10000")?;
+        let mut rows = query.query([])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            entries.push(MediaMetadata {
+                bvid: row.get::<_, String>(0)?.try_into()?,
+                part: row.get(1)?,
+                title: row.get(2)?,
+                cover: row.get(3)?,
+                author_mid: row.get(4)?,
+                author_name: row.get(5)?,
+                duration: row.get(6)?,
+                updated_at: chrono::DateTime::from_timestamp_millis(row.get(7)?)
+                    .ok_or("无效的媒体时间")?,
+            });
+        }
+        Ok(entries)
+    }
+
+    pub fn restore_metadata(&self, entries: &[MediaMetadata]) -> HistoryResult<()> {
+        if entries.len() > 10000 {
+            return Err("媒体条目过多".into());
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute("DELETE FROM media_metadata", [])?;
+        for item in entries {
+            let cover = item
+                .cover
+                .as_deref()
+                .and_then(app_core::image_url)
+                .filter(app_core::bili_image_host);
+            tx.execute(
+                "INSERT INTO media_metadata VALUES(?,?,?,?,?,?,?,?)",
+                rusqlite::params![
+                    item.bvid.as_str(),
+                    item.part,
+                    item.title,
+                    cover.as_ref().map(|u| u.as_str()),
+                    item.author_mid,
+                    item.author_name,
+                    item.duration,
+                    item.updated_at.timestamp_millis()
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn backup_preferences(&self) -> HistoryResult<HistoryPreferences> {
         let transaction = self.connection.unchecked_transaction()?;
         let mut hidden_search_hints = BTreeSet::new();

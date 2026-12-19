@@ -168,7 +168,7 @@ impl DetailView {
         }
         let (uid, name) = self.vip_playback_choices(cx).into_iter().next()?;
         Some(
-            ui::button("switch-trial-account", &format!("用 {name} 播放"), false).on_click(
+            ui::button("switch-trial-account", &format!("仅切换取流 · {name}"), false).on_click(
                 cx.listener(move |view, _, window, cx| view.switch_playback_account(uid, window, cx)),
             ),
         )

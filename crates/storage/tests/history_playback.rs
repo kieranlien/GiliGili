@@ -527,15 +527,9 @@ fn playback_keeps_account_progress_and_its_sync_baseline_independent() -> Histor
 
     let store = HistoryStore::open(&path)?;
     store.save_resume(&video, anonymous)?;
-    assert_eq!(
-        store.resume(Identity::Saved(account), &video)?.map(|(_, point)| point),
-        Some(anonymous)
-    );
+    assert_eq!(store.resume(Identity::Saved(account), &video)?.map(|(_, point)| point), None);
     store.save_synced_resume(account, &video, completed)?;
-    assert_eq!(
-        store.resume(Identity::Saved(account), &video)?.map(|(_, point)| point),
-        Some(anonymous)
-    );
+    assert_eq!(store.resume(Identity::Saved(account), &video)?.map(|(_, point)| point), None);
     assert_eq!(
         store.account_resume(account, &video)?,
         AccountResume { local: None, last_synced: Some(completed) }
@@ -591,5 +585,86 @@ fn latest_scoped_resume_is_based_on_local_writes_not_sync_acknowledgments() -> H
     assert!(rank(&first)? < rank(&second)?);
     store.save_account_resume(uid, &first, local)?;
     assert!(rank(&first)? > rank(&second)?);
+    Ok(())
+}
+
+#[test]
+fn local_history_pages_and_deletion_are_guest_only() -> HistoryResult<()> {
+    use app_core::list::{Cursor, ListKey};
+    let dir = tempdir()?;
+    let store = HistoryStore::open(dir.path().join("local.sqlite"))?;
+    let video = Bvid::parse("BV1xx411c7mD").unwrap();
+    let uid = NonZeroU64::MIN;
+    for n in 1..=42 {
+        store.save_resume(&video, resume_point(n, n as u32, 5000)?)?;
+    }
+    let watch = LocalWatch {
+        part: NonZeroU32::MIN,
+        point: WatchPoint { cid: uid, progress: WatchProgress::Completed },
+    };
+    store.save_account_resume(uid, &video, watch)?;
+    let first = store.guest_history("bv1xx", None)?;
+    assert_eq!(first.items.len(), 40);
+    let Some(Cursor::Local(before)) = first.next else {
+        panic!()
+    };
+    assert_eq!(store.guest_history("", Some(before))?.items.len(), 2);
+    assert!(store.guest_history("absent", None)?.items.is_empty());
+    let Some(ListKey::History(key)) = first.items[0].key.clone() else {
+        panic!()
+    };
+    store.delete_guest_history(Some(&[key]))?;
+    assert!(guest_position(&store, &video)?.is_none());
+    store.delete_guest_history(None)?;
+    assert!(store.guest_history("", None)?.items.is_empty());
+    assert_eq!(store.account_resume(uid, &video)?.local, Some(watch));
+    assert_eq!(store.playback_activity(Identity::Saved(uid), &[video])?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn metadata_restore_enriches_only_existing_guest_activity() -> HistoryResult<()> {
+    let dir = tempdir()?;
+    let store = HistoryStore::open(dir.path().join("metadata.sqlite"))?;
+    let video = Bvid::parse("BV1xx411c7mD").unwrap();
+    let point = resume_point(17, 2, 5500)?;
+    let detail = app_core::VideoDetail {
+        bvid: video.clone(),
+        aid: None,
+        title: "示例视频".into(),
+        owner: "创作者".into(),
+        owner_id: Some(NonZeroU64::MIN),
+        owner_avatar: None,
+        published_at: None,
+        stats: None,
+        staff: vec![],
+        warning: None,
+        description: String::new(),
+        cover: Some("https://i0.hdslb.com/example.jpg".into()),
+        collection: None,
+        interactive: false,
+        redirected_episode: None,
+        parts: vec![app_core::VideoPart {
+            number: point.part,
+            cid: point.cid,
+            title: "P2".into(),
+            duration: Some(Duration::from_secs(77)),
+        }],
+        playback: Ok(()),
+    };
+    store.save_metadata(&detail, point.part)?;
+    let data = serde_json::to_vec(&store.backup_metadata()?)?;
+    store.restore_metadata(&[])?;
+    let entries: Vec<storage::history::MediaMetadata> = serde_json::from_slice(&data)?;
+    store.restore_metadata(&entries)?;
+    assert!(store.guest_history("", None)?.items.is_empty());
+    store.save_resume(&video, point)?;
+    let page = store.guest_history("创作", None)?;
+    assert_eq!(page.items[0].title, detail.title);
+    assert_eq!(page.items[0].cover, detail.cover);
+    assert_eq!(page.items[0].duration, detail.parts[0].duration);
+    assert_eq!(store.guest_history("示例", None)?.items.len(), 1);
+    store.delete_guest_history(None)?;
+    assert!(store.backup_metadata()?.is_empty());
     Ok(())
 }

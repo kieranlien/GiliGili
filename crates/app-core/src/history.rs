@@ -182,6 +182,13 @@ pub trait PlayerPreferences {
 }
 
 pub trait PlaybackHistory {
+    fn save_metadata(&self, detail: &crate::VideoDetail, part: NonZeroU32) -> HistoryResult<()>;
+    fn guest_history(
+        &self,
+        keyword: &str,
+        before: Option<NonZeroU64>,
+    ) -> HistoryResult<crate::list::ListPage>;
+    fn delete_guest_history(&self, keys: Option<&[crate::list::HistoryKey]>) -> HistoryResult<()>;
     fn playback_settings(&self) -> HistoryResult<PlaybackSettings>;
     fn set_playback_settings(&self, settings: PlaybackSettings) -> HistoryResult<()>;
     fn resume(&self, identity: Identity, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>>;

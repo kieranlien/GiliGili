@@ -34,7 +34,7 @@ use crate::{
     },
 };
 
-use super::{AppendTrigger, CardFocus, Feed, Status, actions::Feedback};
+use super::{AppendTrigger, CardFocus, Feed, LoadKind, Status, actions::Feedback};
 
 pub(super) struct TitleLayout {
     font: gpui_kit::Font,
@@ -408,7 +408,7 @@ impl MainView {
                 body = body.child(ui::append_loading(cx));
             }
             Status::Loading { visible: false, .. } => {}
-            Status::Failed(kind, error) if matches!(feed, Feed::Recommended(_)) && any => {
+            Status::Failed(kind @ LoadKind::More(_), error) if any => {
                 let kind = *kind;
                 body = body.child(
                     ui::browse::pagination_footer(palette)

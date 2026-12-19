@@ -10,7 +10,7 @@ use std::{borrow::Cow, path::Path};
 
 use app_core::accounts::Identity;
 
-pub use backup::{HistoryPreferences, LocalBlacklist, SearchHistory, SentCommentHistory};
+pub use backup::{MediaMetadata, HistoryPreferences, LocalBlacklist, SearchHistory, SentCommentHistory};
 use rusqlite::Result;
 use rusqlite::{Connection, TransactionBehavior};
 

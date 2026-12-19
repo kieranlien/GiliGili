@@ -353,7 +353,9 @@ impl LibraryView {
 
     fn preview_section(&self, cx: &Context<Self>) -> Div {
         let history = matches!(self.list, LibraryList::History);
-        let title = if history {
+        let title = if self.local_history() {
+            "观看记录（本机）"
+        } else if history {
             "继续观看"
         } else {
             self.list.label()
@@ -487,11 +489,9 @@ impl LibraryView {
                             .on_click(cx.listener(|view, _, _, cx| view.first_page(&[], cx))),
                     )
             }
-            Read::Ready(Contents::Guest) => match self.list {
-                LibraryList::History => AuthGateEmptyState::History,
-                LibraryList::WatchLater => AuthGateEmptyState::WatchLater,
+            Read::Ready(Contents::Guest) => {
+                AuthGateEmptyState::WatchLater.render(self.palette, cx, ui_account::open_guest_login)
             }
-            .render(self.palette, cx, ui_account::open_guest_login),
             Read::Ready(Contents::Entries(entries)) if entries.items.is_empty() => empty_state(
                 icon,
                 if self.keyword.is_empty() {
@@ -863,7 +863,60 @@ impl Render for LibraryView {
             );
             toolbar.more = Some(self.menu(cx).into_any_element());
         }
-        if history {
+        if self.local_history() {
+            toolbar.filters = Some(div().text_sm().child("仅本机保存").into_any_element());
+            let view = cx.weak_entity();
+            toolbar.primary.push(
+                Button::new("history-login")
+                    .ghost()
+                    .label("切换同步账号")
+                    .dropdown_menu(move |mut menu, _, cx| {
+                        use app_core::accounts::{Purpose, Identity};
+                        use ui_core::accounts::AccountChanges;
+                        if let Ok(accounts) =
+                            ui_core::services::application(cx).accounts().and_then(|s| s.accounts())
+                        {
+                            for account in accounts {
+                                menu = menu.item(menu_item(
+                                    &view,
+                                    account.name,
+                                    false,
+                                    move |_, window, cx| {
+                                        if let Err(error) = ui_core::services::application(cx)
+                                            .accounts()
+                                            .and_then(|store| {
+                                                AccountChanges::switch(
+                                                    store.as_ref(),
+                                                    Some(Purpose::History),
+                                                    Identity::Saved(account.mid),
+                                                    cx,
+                                                )
+                                            })
+                                        {
+                                            use gpui_kit::component::WindowExt;
+                                            window.push_notification(error, cx);
+                                        }
+                                    },
+                                ));
+                            }
+                        }
+                        menu.item(menu_item(&view, "登录其他账号", false, |_, window, cx| {
+                            ui_account::open_guest_login(Purpose::History, window, cx)
+                        }))
+                    })
+                    .into_any_element(),
+            );
+            toolbar.primary.push(
+                Button::new("clear-local")
+                    .ghost()
+                    .label("清空")
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.change(Change::ClearHistory, window, cx)),
+                    )
+                    .into_any_element(),
+            );
+        } else if history {
             toolbar.primary.extend(toolbar.view.take());
             toolbar.primary.push(self.watch_sync_control(cx).into_any_element());
         }

@@ -237,6 +237,7 @@ impl DetailView {
             playback.info = self.api.offline().metadata(&entry).unwrap_or_default();
         }
         self.detail = Load::Ready(ReadyVideo {
+            metadata_saved: None,
             saved_revision: ui_core::accounts::AccountChanges::revision(
                 cx,
                 app_core::accounts::Purpose::History,

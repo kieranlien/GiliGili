@@ -1,5 +1,5 @@
 use std::{cell::RefCell, rc::Rc};
-use app_core::accounts::{Identity, Purpose};
+use app_core::accounts::Purpose;
 use gpui_kit::{
     AnyElement, Context, Div, Entity, FontWeight, Subscription, Window,
     assets::IconName,
@@ -154,8 +154,7 @@ impl MainView {
             }
         }
         let saved = self.account_view.read(cx).snapshot();
-        let show_history = !guest
-            || !saved.is_ok_and(|accounts| accounts.selected(Purpose::History) == Identity::Guest);
+
         let mut body = div()
             .flex()
             .flex_col()
@@ -174,7 +173,7 @@ impl MainView {
             (ui::notice(palette, "正在读取主账号…", None), None)
         };
         body = body.child(header);
-        for list in [show_history.then_some(&media.history), (!guest).then_some(&media.later)]
+        for list in [Some(&media.history), (!guest).then_some(&media.later)]
             .into_iter()
             .flatten()
         {
@@ -209,7 +208,7 @@ fn media_login(palette: Palette, first_login: bool, compact: bool) -> Div {
         .flex()
         .items_center()
         .gap_4()
-        .p_5()
+        .p_3()
         .rounded_lg()
         .border_1()
         .border_color(palette.panel_border())
@@ -221,7 +220,7 @@ fn media_login(palette: Palette, first_login: bool, compact: bool) -> Div {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size_12()
+                .size_8()
                 .rounded_full()
                 .bg(palette.field_fill())
                 .child(

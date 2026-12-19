@@ -335,7 +335,8 @@ impl LibraryView {
         } else if !self.actions.working()
             && self.revalidation.is_none()
             && self.entries().is_some()
-            && (self.last_checked.elapsed() >= app_core::snapshots::LIBRARY_FRESH
+            && (self.local_history()
+                || self.last_checked.elapsed() >= app_core::snapshots::LIBRARY_FRESH
                 || history
                     && self.account.as_ref().is_some_and(|account| {
                         watch_sync::history_revision(account.uid, cx) > self.history_watermark
@@ -413,6 +414,12 @@ impl LibraryView {
                 .background_executor()
                 .spawn_read(Priority::page(keep), async move {
                     account(&api, list.purpose()).map(|account| {
+                        if account.is_none() && matches!(list, LibraryList::History) {
+                            return Some((
+                                None,
+                                local_page(&api, &keyword, None).map(|page| (page, false)),
+                            ));
+                        }
                         account.map(|account| {
                             let source = list.source(
                                 category.as_ref().filter(|_| previous == Some(account.uid)),
@@ -431,7 +438,7 @@ impl LibraryView {
                                     .content_list(source, &keyword, None, &account.cookie)
                                     .map(|page| (page, false))
                             };
-                            (account, page)
+                            (Some(account), page)
                         })
                     })
                 })
@@ -446,7 +453,7 @@ impl LibraryView {
                     .as_ref()
                     .ok()
                     .and_then(Option::as_ref)
-                    .map(|(account, _)| account.uid);
+                    .and_then(|(account, _)| account.as_ref().map(|a| a.uid));
                 if current != previous {
                     view.history_category = None;
                     view.history_categories.clear();
@@ -455,7 +462,7 @@ impl LibraryView {
                 let mut revalidate = false;
                 view.contents = match result {
                     Ok(Some((account, page))) => {
-                        view.account = Some(account);
+                        view.account = account;
                         if keep && current == previous && removed.is_empty() {
                             if matches!(page, Err(RequestError::Network(_) | RequestError::Retryable(_)))
                             {
@@ -514,6 +521,10 @@ impl LibraryView {
         cx.notify();
     }
 
+    fn local_history(&self) -> bool {
+        matches!(self.list, LibraryList::History) && self.account.is_none() && self.entries().is_some()
+    }
+
     fn entries(&self) -> Option<&Entries> {
         match &self.contents {
             Read::Ready(Contents::Entries(entries)) => Some(entries),
@@ -529,9 +540,7 @@ impl LibraryView {
         {
             return;
         }
-        let (Some(account), Read::Ready(Contents::Entries(entries))) =
-            (&self.account, &mut self.contents)
-        else {
+        let Read::Ready(Contents::Entries(entries)) = &mut self.contents else {
             return;
         };
         let Append::Ready(cursor) = &entries.next else {
@@ -544,11 +553,17 @@ impl LibraryView {
         let watch_later = self.watch_later;
         let category = self.history_category.clone();
         let keyword = self.keyword.clone();
-        let cookie = account.cookie.clone();
+        let cookie = self.account.as_ref().map(|a| a.cookie.clone());
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Background, async move {
+                    let Some(cookie) = cookie else {
+                        let Cursor::Local(before) = request_cursor else {
+                            return Err(RequestError::Unavailable("本机分页位置无效".into()));
+                        };
+                        return local_page(&api, &keyword, Some(before));
+                    };
                     api.library().content_list(
                         list.source(category.as_ref(), watch_later),
                         &keyword,
@@ -587,6 +602,17 @@ impl LibraryView {
             self.append(cx);
         }
     }
+}
+
+fn local_page(
+    api: &Application,
+    keyword: &str,
+    before: Option<NonZeroU64>,
+) -> Result<ListPage, RequestError> {
+    api.history()
+        .map_err(RequestError::Unavailable)?
+        .guest_history(keyword, before)
+        .map_err(|_| RequestError::Unavailable("无法读取本机观看记录".into()))
 }
 
 fn account(api: &Application, purpose: Purpose) -> Result<Option<LibraryAccount>, RequestError> {

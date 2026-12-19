@@ -25,7 +25,9 @@ const ACCOUNTS: &str = "accounts.json";
 const COMMENTS: &str = "sent-comments.json";
 const SEARCH: &str = "search-history.json";
 const BLACKLIST: &str = "local-blacklist.json";
-const FILES: [&str; 7] = [
+const MEDIA: &str = "media-metadata.json";
+const FILES: [&str; 8] = [
+    MEDIA,
     MANIFEST,
     SETTINGS,
     ACCOUNTS,
@@ -49,6 +51,7 @@ struct Manifest {
 }
 
 pub(super) struct Archive<S> {
+    media: Option<Result<Vec<crate::history::MediaMetadata>, String>>,
     settings: Result<SettingsSnapshot<S>, String>,
     accounts: Result<AccountBackup, String>,
     comments: Result<SentCommentHistory, String>,
@@ -93,7 +96,9 @@ impl<S: BackupSettings> Archive<S> {
         } else {
             Ok(None)
         };
+        let has_media = zip.file_names_raw().any(|n| n == MEDIA.as_bytes());
         Ok(Self {
+            media: has_media.then(|| json_entry(&mut zip, MEDIA)),
             settings: entry(&mut zip, SETTINGS).and_then(|bytes| SettingsSnapshot::decode(&bytes)),
             accounts: entry(&mut zip, ACCOUNTS).and_then(|bytes| decode_json(&bytes, Kind::Accounts)),
             comments: json_entry(&mut zip, COMMENTS),
@@ -120,6 +125,13 @@ impl<S: BackupSettings> Archive<S> {
                 invalid.push(label);
             }
         }
+        if let Some(media) = &self.media {
+            if media.is_ok() {
+                valid.push("本机媒体信息")
+            } else {
+                invalid.push("本机媒体信息")
+            }
+        }
         let mut text = if valid.is_empty() {
             "此数据包没有可恢复的内容。".to_owned()
         } else {
@@ -143,6 +155,14 @@ impl<S: BackupSettings> Archive<S> {
             }
         }
         apply_accounts(self.accounts, data_dir, report);
+        if let Some(media) = self.media {
+            report.record(
+                "本机媒体信息",
+                media.and_then(|entries| {
+                    update_history(&history, |store| store.restore_metadata(&entries))
+                }),
+            );
+        }
         report.record(
             "历史评论",
             self.comments.and_then(|comments| {
@@ -224,6 +244,10 @@ pub(super) fn encode(settings: &impl BackupSettings, data_dir: &Path) -> Result<
     };
     write(MANIFEST, &encode_section(&manifest)?)?;
     write(SETTINGS, &SettingsSnapshot::capture(settings, &history)?.encode()?)?;
+    let media = history.backup_metadata().map_err(|_| "无法读取本机媒体信息。")?;
+    if !media.is_empty() {
+        write(MEDIA, &encode_section(&media)?)?;
+    }
     write(ACCOUNTS, &encode_accounts(&account_store(data_dir)?)?)?;
     write(
         COMMENTS,

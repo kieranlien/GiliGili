@@ -414,7 +414,7 @@ pub const fn ranking(category: RankCategory) -> Snapshot<FeedPage> {
 }
 
 pub const fn classics() -> Snapshot<FeedPage> {
-    Snapshot::public("classics", 1, SnapshotPolicy::new(Duration::from_mins(30), DAY))
+    Snapshot::public("classics", 1, SnapshotPolicy::new(Duration::from_hours(6), DAY))
 }
 
 pub const fn followed_authors(uid: NonZeroU64) -> Snapshot<DynamicsPage<FollowedAuthor>> {
@@ -558,7 +558,7 @@ mod tests {
             assert!(keys.insert(snapshot.key));
         }
         assert!(keys.insert(classics().key));
-        assert_policy(classics(), SnapshotScope::Public, 30, DAY);
+        assert_policy(classics(), SnapshotScope::Public, 360, DAY);
 
         for uid in [NonZeroU64::MIN, NonZeroU64::new(2).unwrap()] {
             let scope = SnapshotScope::Account(uid);

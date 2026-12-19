@@ -86,13 +86,60 @@ impl Authentication for Api {
     }
 
     fn random_buvid(&self) -> Result<Buvid, AuthError> {
-        let mut response = self.auth_get(&format!("{API}/x/frontend/finger/spi"), None)?;
-        let data: Fingerprint = read_data(&mut response)?;
-        Buvid::parse(&data.b_3).ok_or(AuthError::InvalidResponse)
+        self.bootstrap_guest(None)
     }
 }
 
 impl Api {
+    pub(crate) fn bootstrap_guest(&self, existing: Option<Buvid>) -> Result<Buvid, AuthError> {
+        let home =
+            checked_response(self.transport.get(SITE).no_redirect().independent().no_retry().call())?;
+        let cookie = |key: &str| {
+            home.headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .find_map(|s| {
+                    let (name, value) = s.split(';').next()?.split_once('=')?;
+                    (name == key).then_some(value)
+                })
+        };
+        let third = existing.or_else(|| cookie("buvid3").and_then(Buvid::parse));
+        let nut = cookie("b_nut").and_then(|s| s.parse::<u64>().ok());
+        let mut pairs = Vec::new();
+        if let Some(id) = &third {
+            pairs.push(format!("buvid3={}", id.as_str()));
+        }
+        if let Some(n) = nut {
+            pairs.push(format!("b_nut={n}"));
+        }
+        let mut request = self
+            .transport
+            .get(format!("{API}/x/frontend/finger/spi"))
+            .no_redirect()
+            .no_retry()
+            .independent()
+            .header(header::REFERER, SITE);
+        if !pairs.is_empty() {
+            request = request.header(header::COOKIE, pairs.join("; "));
+        }
+        let mut response = checked_response(request.call())?;
+        let envelope = auth_envelope(&mut response)?;
+        self.transport.observe_api_code(response.url(), envelope.code);
+        if envelope.code != 0 {
+            return Err(platform_error(envelope.code));
+        }
+        let data: Fingerprint = decode_data(envelope.data.as_deref())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| AuthError::InvalidResponse)?
+            .as_secs();
+        third
+            .or_else(|| Buvid::parse(&data.b_3))
+            .and_then(|id| id.with_guest(&data.b_4, nut, now))
+            .ok_or(AuthError::InvalidResponse)
+    }
+
     fn verify_cookies(&self, cookies: Cookies, method: LoginMethod) -> Result<Session, AuthError> {
         let account = self.nav(cookies.header(None), method)?;
         Ok(Session::new(account, cookies, None))
@@ -220,6 +267,7 @@ impl Nav {
 #[derive(Deserialize)]
 struct Fingerprint {
     b_3: String,
+    b_4: String,
 }
 
 fn read_data<T: DeserializeOwned>(response: &mut Response) -> Result<T, AuthError> {

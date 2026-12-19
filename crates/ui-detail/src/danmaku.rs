@@ -142,11 +142,9 @@ impl Filter {
         {
             return false;
         }
-        !self.local.blocks(content, row.user_hash)
-            && !self
-                .cloud
-                .as_ref()
-                .is_some_and(|rules| rules.matcher.blocks(content, row.user_hash))
+        !self
+            .local
+            .blocks_with_cloud(self.cloud.as_deref(), content, row.user_hash)
     }
 }
 

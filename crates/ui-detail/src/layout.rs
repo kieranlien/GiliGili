@@ -339,11 +339,18 @@ impl DetailView {
 
     fn detail_error(&self, palette: ui::Palette, error: &RequestError, cx: &Context<Self>) -> Div {
         if error.needs_sign_in() {
-            return ui::status(palette, ui::Notice::SignIn, "登录后播放", None).child(
-                ui_account::login_button("login-detail", Purpose::Playback, cx, |view, window, cx| {
-                    view.fetch_detail(window, cx)
-                }),
-            );
+            return ui::status(
+                palette,
+                ui::Notice::SignIn,
+                "登录后播放",
+                Some(super::PLAYBACK_ACCOUNT_HINT),
+            )
+            .child(ui_account::login_button(
+                "login-detail",
+                Purpose::Playback,
+                cx,
+                |view, window, cx| view.fetch_detail(window, cx),
+            ));
         }
         if let RequestError::Unavailable(message) = error
             && self.playback_kind().is_offline()

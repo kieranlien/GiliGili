@@ -138,6 +138,7 @@ impl From<serde_json::Error> for HttpError {
 
 #[derive(Clone)]
 pub(super) struct Transport {
+    pub(super) guest: Option<Arc<dyn Fn() -> Option<HeaderValue> + Send + Sync>>,
     #[cfg(feature = "memory-soak")]
     pub(super) replay: bool,
     clients: Arc<Clients>,
@@ -348,6 +349,7 @@ impl Transport {
             revision: Arc::default(),
             #[cfg(feature = "memory-soak")]
             replay: false,
+            guest: None,
             cooldowns: Arc::default(),
         }
     }
@@ -623,10 +625,26 @@ impl Request<'_> {
         allow_not_found: bool,
         asset: Option<u64>,
     ) -> Result<(Response, Arc<[u8]>), HttpError> {
-        let request = self.builder?.build()?;
+        let mut request = self.builder?.build()?;
         #[cfg(feature = "memory-soak")]
         if self.transport.replay {
             return super::soak::response(request.url());
+        }
+        if asset.is_none()
+            && request.url().scheme() == "https"
+            && request.url().host_str() == Some("api.bilibili.com")
+            && request.url().port().is_none()
+            && request.url().path().starts_with("/x/")
+            && request
+                .headers()
+                .get(header::COOKIE)
+                .is_none_or(|v| v.as_bytes().starts_with(b"buvid3=") && !v.as_bytes().contains(&b';'))
+            && let Some(provider) = &self.transport.guest
+        {
+            self.transport.check_cooldown(request.url())?;
+            if let Some(cookie) = provider() {
+                request.headers_mut().insert(header::COOKIE, cookie);
+            }
         }
         let context = if asset.is_some() {
             ReadContext::for_asset()

@@ -21,7 +21,7 @@ use app_core::{
     links::{VideoId, VideoLink},
     snapshots::{self, Snapshot},
 };
-use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
+use gpui_kit::{component::WindowExt, Context, FocusHandle, ScrollHandle, Task, Window, point};
 
 use ui_core::{
     accounts::AccountChanges,
@@ -229,6 +229,16 @@ impl FeedState {
             last_used: now,
             last_prefetch_card_count: None,
             refreshed_unchanged: None,
+        }
+    }
+
+    fn fail(&mut self, kind: LoadKind, error: RequestError) -> Option<String> {
+        if matches!(kind, LoadKind::Refresh(_)) && !self.cards.is_empty() {
+            self.status = Status::Ready;
+            Some(format!("刷新失败 · {error}"))
+        } else {
+            self.status = Status::Failed(kind, error);
+            None
         }
     }
 
@@ -783,6 +793,12 @@ impl MainView {
         }
     }
 
+    fn notify_feed_failure(&self, message: String, cx: &mut Context<Self>) {
+        let _ = self.appearance_observer.0.update(cx, |_, window, cx| {
+            window.push_notification(message, cx);
+        });
+    }
+
     fn revalidate_home_snapshot(
         page: &Rc<PageState>,
         feed: Feed,
@@ -818,11 +834,22 @@ impl MainView {
             };
             let _ = view.update(cx, |view, cx| {
                 let mut home = target.feed().borrow_mut();
+                let current = matches!(view.history.current(), Route::List(Page::Home(tab), page)
+                    if Rc::ptr_eq(page, &target) && home.current(*tab) == Some(feed));
                 let Some(state) = home.lists.get_mut(&feed) else {
                     return;
                 };
                 state.revalidation = None;
-                if let Ok(Some(response)) = result
+                if let Err(error) = result {
+                    if matches!(state.status, Status::Ready) {
+                        if let Some(message) = state.fail(LoadKind::Refresh(1), error)
+                            && current
+                        {
+                            view.notify_feed_failure(message, cx);
+                        }
+                        cx.notify();
+                    }
+                } else if let Ok(Some(response)) = result
                     && target.scroll.offset().y == gpui_kit::Pixels::ZERO
                     && state.loaded_cursors.is_empty()
                     && state.replace_snapshot(response.page)
@@ -1106,7 +1133,13 @@ impl MainView {
                             Self::revalidate_home_snapshot(&target, feed, LoadMode::Refresh, cx);
                         }
                     }
-                    Err(error) => state.status = Status::Failed(operation, error),
+                    Err(error) => {
+                        if let Some(message) = state.fail(operation, error)
+                            && current
+                        {
+                            view.notify_feed_failure(message, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -1364,6 +1397,23 @@ mod tests {
 
     fn ready_feed() -> FeedState {
         FeedState::new(Instant::now())
+    }
+
+    #[test]
+    fn refresh_failure_preserves_cards_and_cursor_but_other_failures_allow_retry() {
+        let mut state = ready_feed();
+        let error = || RequestError::Retryable("请求限流".into());
+        assert!(state.fail(LoadKind::Refresh(1), error()).is_none());
+        assert!(matches!(state.status, Status::Failed(LoadKind::Refresh(1), _)));
+        state.cards.push(card(1));
+        state.next = Some(42);
+        let message = state.fail(LoadKind::Refresh(1), error()).unwrap();
+        assert!(message.contains("请求限流"));
+        assert!(matches!(state.status, Status::Ready));
+        assert_eq!(state.cards, [card(1)]);
+        assert_eq!(state.next, Some(42));
+        assert!(state.fail(LoadKind::More(42), error()).is_none());
+        assert!(matches!(state.status, Status::Failed(LoadKind::More(42), _)));
     }
 
     #[test]

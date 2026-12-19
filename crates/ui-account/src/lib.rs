@@ -820,6 +820,25 @@ impl AccountView {
     }
 
     fn random_device(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.device == Some(Identity::Guest) {
+            self.request(
+                "正在重置游客会话…",
+                window,
+                cx,
+                |api| {
+                    let id = api.authentication().random_buvid().map_err(|e| e.to_string())?;
+                    api.accounts()?.set_buvid(Identity::Guest, Some(&id))
+                },
+                |this, result, _, cx| {
+                    this.notice = result.err();
+                    if this.notice.is_none() {
+                        this.device = None;
+                    }
+                    cx.notify();
+                },
+            );
+            return;
+        }
         self.request(
             "正在生成设备标识…",
             window,
@@ -946,9 +965,17 @@ impl AccountView {
                                 .child(Input::new(&self.device_input).disabled(busy)),
                         )
                         .child(
-                            button("generate-buvid", "随机生成", false, busy).on_click(
-                                cx.listener(|this, _, window, cx| this.random_device(window, cx)),
-                            ),
+                            button(
+                                "generate-buvid",
+                                if identity == Identity::Guest {
+                                    "重置游客会话"
+                                } else {
+                                    "随机生成"
+                                },
+                                false,
+                                busy,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.random_device(window, cx))),
                         )
                         .child(button("save-buvid", "保存", true, busy).on_click(
                             cx.listener(move |this, _, _, cx| this.save_device(identity, cx)),

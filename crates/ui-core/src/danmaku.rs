@@ -44,6 +44,15 @@ impl Matcher {
         matcher
     }
 
+    pub fn blocks_with_cloud(
+        &self,
+        cloud: Option<&CloudRules>,
+        text: &str,
+        user: Option<UserHash>,
+    ) -> bool {
+        self.blocks(text, user) || cloud.is_some_and(|rules| rules.matcher.blocks(text, user))
+    }
+
     pub fn blocks(&self, text: &str, user: Option<UserHash>) -> bool {
         user.is_some_and(|user| self.users.contains(&user))
             || self.keywords.iter().any(|word| text.contains(word))
@@ -388,6 +397,10 @@ mod tests {
         );
         assert_eq!(CloudRules::copy_change(&local[2]), None);
         let combined = Matcher::local(&local, Some(&cloud));
+        assert!(combined.blocks_with_cloud(Some(&cloud), "本地", None));
+        assert!(combined.blocks_with_cloud(Some(&cloud), "前方剧透", None));
+        assert!(combined.blocks_with_cloud(Some(&cloud), "Spoiler", None));
+        assert!(!combined.blocks_with_cloud(Some(&cloud), "正常内容", None));
         assert_eq!(combined.keywords, ["本地"]);
         assert!(combined.patterns.is_empty() && combined.users.is_empty());
         let offline = Matcher::local(&local, None);

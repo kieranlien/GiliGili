@@ -114,6 +114,18 @@ impl PublicEndpoint {
 }
 
 impl app_core::Remote for Api {
+    fn configure_guest(&mut self, repositories: Arc<dyn app_core::Repositories>) {
+        let api = self.clone();
+        let bootstrap = app_core::accounts::GuestBootstrap::default();
+        self.transport.guest = Some(Arc::new(move || {
+            bootstrap
+                .cookie(repositories.as_ref(), |id| api.bootstrap_guest(id))
+                .inspect_err(|e| eprintln!("游客会话初始化失败：{e}"))
+                .ok()
+                .flatten()
+        }));
+    }
+
     fn set_network(&self, prefs: &NetworkPrefs) {
         self.transport.set_network(prefs);
     }

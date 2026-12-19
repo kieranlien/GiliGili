@@ -140,7 +140,7 @@ impl TryFrom<AccountBackupData> for AccountBackup {
         if data
             .guest_buvid
             .as_deref()
-            .is_some_and(|value| Buvid::parse(value).is_none())
+            .is_some_and(|value| Buvid::from_stored(value).is_none())
         {
             return Err(StoreError::InvalidData);
         }
@@ -273,7 +273,7 @@ impl AccountStore {
                 *mid = Some(selected);
             }
         }
-        let guest_buvid = self.buvid(Identity::Guest)?.map(|id| id.as_str().to_owned());
+        let guest_buvid = self.buvid(Identity::Guest)?.map(|id| id.stored());
         transaction.commit()?;
         AccountBackupData { accounts, purposes, guest_buvid }.try_into()
     }
@@ -331,12 +331,25 @@ impl AccountStore {
                 .ok_or(StoreError::UnknownAccount)?,
         };
         value
-            .map(|value| Buvid::parse(&value).ok_or(StoreError::InvalidData))
+            .map(|value| {
+                (if identity == Identity::Guest {
+                    Buvid::from_stored(&value)
+                } else {
+                    Buvid::parse(&value)
+                })
+                .ok_or(StoreError::InvalidData)
+            })
             .transpose()
     }
 
     pub fn set_buvid(&self, identity: Identity, value: Option<&Buvid>) -> Result<(), StoreError> {
-        let value = value.map(Buvid::as_str);
+        let value = value.map(|id| {
+            if identity == Identity::Guest {
+                id.stored()
+            } else {
+                id.as_str().to_owned()
+            }
+        });
         let updated = match identity {
             Identity::Guest => self
                 .connection
@@ -499,6 +512,16 @@ impl Accounts for AccountStore {
 
     fn forget_session(&self, session: &Session) -> Result<bool, String> {
         Self::forget_session(self, session).map_err(|error| error.to_string())
+    }
+
+    fn initialize_guest(&self, previous: Option<&Buvid>, next: &Buvid) -> Result<bool, String> {
+        self.connection
+            .execute(
+                "UPDATE guest SET buvid=? WHERE id=1 AND buvid IS ?",
+                params![next.stored(), previous.map(Buvid::stored)],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
     }
 
     fn set_buvid(&self, identity: Identity, value: Option<&Buvid>) -> Result<(), String> {
@@ -696,6 +719,11 @@ mod tests {
         source.login(LoginRequest::Add, &account).unwrap();
         source.switch(Purpose::Playback, Identity::Guest).unwrap();
         source.set_buvid(identity, Some(&device)).unwrap();
+        let guest = Buvid::parse("custom")
+            .unwrap()
+            .with_guest("fourth-id", Some(12345), 12346)
+            .unwrap();
+        source.set_buvid(Identity::Guest, Some(&guest)).unwrap();
         target
             .login(LoginRequest::Add, &session(2, "old", "old-cookie"))
             .unwrap();
@@ -703,6 +731,12 @@ mod tests {
         let encoded = serde_json::to_vec(&source.backup().unwrap()).unwrap();
         let backup = serde_json::from_slice(&encoded).unwrap();
         target.restore_backup(&backup).unwrap();
+        let restored = target.buvid(Identity::Guest).unwrap().unwrap();
+        assert_eq!(restored, guest);
+        assert_eq!(
+            app_core::accounts::account_cookie(None, Some(&restored)).unwrap(),
+            "buvid3=custom; buvid4=fourth-id; b_nut=12345"
+        );
         assert_eq!(target.accounts().unwrap(), [account.account().clone()]);
         assert_eq!(target.selected(Purpose::Main).unwrap(), identity);
         assert_eq!(target.selected(Purpose::Playback).unwrap(), Identity::Guest);
