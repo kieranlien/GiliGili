@@ -236,7 +236,8 @@ fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
             next_matching(updates, |update| {
                 update.status.as_ref().is_some_and(|s| {
                     s.phase == Phase::Playing
-                        && s.stats.buffer_seconds.is_some_and(|seconds| s.position + seconds > 14.)
+                        && s.stats.buffer_seconds.is_some_and(|seconds| seconds > 0.)
+                        && s.stats.buffer_end_seconds.is_some_and(|end| end > 14.)
                 })
             });
             player.send(Command::SetPaused(true));

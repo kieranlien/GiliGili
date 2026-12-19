@@ -160,17 +160,22 @@ struct AudioMeter {
 }
 
 impl AudioMeter {
+    fn detach(&mut self, mpv: &Mpv) {
+        if self.next.take().is_some() {
+            let _ = mpv.command("af", &["remove", "@gili-level"]);
+        }
+        self.level = 0.;
+        self.requested = false;
+    }
+
     fn sample(&mut self, mpv: &Mpv, gate: &OutputGate, audible: bool) -> Option<Instant> {
         let requested = gate.levels_requested();
         if self.requested != requested {
-            self.requested = requested;
             if !requested {
-                if self.next.take().is_some() {
-                    let _ = mpv.command("af", &["remove", "@gili-level"]);
-                }
-                self.level = 0.;
+                self.detach(mpv);
                 return None;
             }
+            self.requested = true;
             const FILTER: &str = "@gili-level:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level]";
             if mpv.command("af", &["add", FILTER]).is_ok() {
                 self.next = Some(Instant::now());
@@ -579,14 +584,6 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     let mut collect = CollectAfterPlayback::default();
     let (mpv, configured) = initialize_mpv(|init| {
         init.set_property("config", "no")?;
-        #[cfg(test)]
-        init.set_option("ao", "null")?;
-        #[cfg(all(target_os = "macos", feature = "playback-test", not(test)))]
-        if let Some(root) = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
-            let path = std::path::PathBuf::from(root).join("audio.wav");
-            init.set_option("ao", "pcm")?;
-            init.set_option("ao-pcm-file", path.to_string_lossy().as_ref())?;
-        }
         if live && audio_only {
             init.set_option("vid", "no")?;
         } else {
@@ -724,8 +721,13 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     }
 
     let mut replacement = None;
+    let mut meter: Option<AudioMeter> = None;
     while let Some(mut job) = replacement.take().or_else(|| slot.next()) {
+        if let Some(mut previous) = meter.take() {
+            previous.detach(&mpv);
+        }
         let audio_only = job.options.mode.audio_only();
+        meter = audio_only.then(AudioMeter::default);
         if !live {
             mpv.set_property("vid", if audio_only { "no" } else { "auto" })
                 .map_err(|e| e.to_string())?;
@@ -750,7 +752,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             }),
             _ => None,
         };
-        let result = play(&mpv, renderer, &wake, job, relay.as_deref(), gain);
+        let result = play(&mpv, renderer, &wake, job, relay.as_deref(), gain, &mut meter);
         if let Err(message) = result {
             let video_routes_exhausted = !audio_only && relay.as_ref().is_some_and(|r| r.exhausted());
             reporter.publish(
@@ -787,6 +789,7 @@ fn play<'a>(
     job: Job,
     relay: Option<&dyn PlaybackRelay>,
     gain: f64,
+    meter: &mut Option<AudioMeter>,
 ) -> Result<(), String> {
     let Job {
         relay: _,
@@ -865,7 +868,7 @@ fn play<'a>(
             pacer: FramePacer::default(),
         },
         pause: PlaybackPause::new(mpv, start.paused, initial_read_ahead),
-        meter: options.mode.audio_only().then(AudioMeter::default),
+        meter,
     };
     playback
         .pause
@@ -990,6 +993,18 @@ fn initialize_mpv(
     load_library().map_err(|error| format!("无法加载播放器：{error}"))?;
     let mut configured = Ok(());
     let mpv = Mpv::with_initializer(|init| {
+        #[cfg(test)]
+        init.set_option("ao", "null")?;
+        #[cfg(all(feature = "playback-test", not(test)))]
+        if std::env::var_os("GILIGILI_PLAYBACK_WORKER").is_some() {
+            init.set_option("ao", "null")?;
+            #[cfg(target_os = "macos")]
+            if let Some(root) = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
+                let path = std::path::PathBuf::from(root).join("audio.wav");
+                init.set_option("ao", "pcm")?;
+                init.set_option("ao-pcm-file", path.to_string_lossy().as_ref())?;
+            }
+        }
         configured = configure(init);
         Ok(())
     })
@@ -1084,13 +1099,7 @@ struct Playback<'a> {
     segment_muted: bool,
     muted: bool,
     pause: PlaybackPause,
-    meter: Option<AudioMeter>,
-}
-
-impl Drop for Playback<'_> {
-    fn drop(&mut self) {
-        self.detach_meter();
-    }
+    meter: &'a mut Option<AudioMeter>,
 }
 
 #[derive(Default)]
@@ -1177,12 +1186,6 @@ impl Playback<'_> {
             command = self.seeks.update(command, Instant::now());
         }
         Ok(command)
-    }
-
-    fn detach_meter(&mut self) {
-        if self.meter.take().is_some_and(|meter| meter.next.is_some()) {
-            let _ = self.mpv.command("af", &["remove", "@gili-level"]);
-        }
     }
 
     fn desired_mute(&self) -> bool {
@@ -1480,9 +1483,11 @@ fn play_url(
                     render.set_wake(None);
                     render.trim();
                     playback.interpolation.update(None, status.speed, false, &status.stats);
-                    playback.meter = Some(AudioMeter::default());
+                    *playback.meter = Some(AudioMeter::default());
                 } else {
-                    playback.detach_meter();
+                    if let Some(mut meter) = playback.meter.take() {
+                        meter.detach(mpv);
+                    }
                     restore_deadline = Some(Instant::now() + VIDEO_RESTORE_TIMEOUT);
                     render.set_wake(Some(wake.clone()));
                     mpv.set_property("vid", "auto").map_err(stream_error)?;
@@ -1570,6 +1575,7 @@ fn play_url(
                     status_changed = true;
                 }
                 Event::PlaybackRestart => {
+                    measurements.invalidate_sample();
                     stream.observe(StreamEvent::Restarted);
                     status_changed = true;
                 }

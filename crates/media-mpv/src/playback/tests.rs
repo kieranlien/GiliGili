@@ -37,7 +37,6 @@ fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
     wav.seek(SeekFrom::Start(44)).unwrap();
     wav.write_all(&[160, 128, 96, 128].repeat(8000)).unwrap();
     let (mpv, configured) = initialize_mpv(|init| {
-        init.set_option("ao", "null")?;
         init.set_option("vid", "no")?;
         init.set_option("volume-gain", -3_f64)
     })
@@ -48,6 +47,7 @@ fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
     while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
         assert!(Instant::now() < deadline);
     }
+    assert_eq!(mpv.get_property::<String>("current-ao").unwrap(), "null");
     let gate = OutputGate::default();
     let mut meter = AudioMeter::default();
     assert!(meter.sample(&mpv, &gate, true).is_none());
@@ -70,6 +70,35 @@ fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
     assert!(!gate.levels_requested());
     assert_eq!(mpv.get_property::<f64>("volume-gain").unwrap(), -3.);
     assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-level"));
+}
+
+#[test]
+fn closing_active_audio_releases_the_meter_on_reuse_and_shutdown() {
+    let backend = MpvBackend::default();
+    let wav = audio();
+    let mut worker = None;
+    for _ in 0..2 {
+        let mut options = video_options(false);
+        options.mode = Mode::Audio;
+        let (player, mut updates) = backend
+            .start(Source::File(wav.path().to_owned()), String::new(), options, "test")
+            .unwrap();
+        let id = backend.session.worker_id().unwrap();
+        assert_eq!(*worker.get_or_insert(id), id);
+        let levels = player.output_gate().subscribe_levels();
+        next_matching(&mut updates, |u| {
+            u.status
+                .as_ref()
+                .is_some_and(|s| s.phase == Phase::Playing && s.position > 0.25)
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        complete(levels.recv(), deadline).unwrap();
+        drop(player);
+        while complete(levels.recv(), deadline).is_ok() {}
+        assert!(complete(updates.next(), deadline).is_none());
+    }
+    backend.wait_for_stopped_players();
+    assert!(backend.session.worker_id().is_none());
 }
 
 #[test]
@@ -349,7 +378,6 @@ fn backup_audio_wakes_the_worker_and_finishes_with_configured_output() {
     let audio = audio();
     let (mpv, configured) = initialize_mpv(|init| {
         init.set_option("vo", "null")?;
-        init.set_option("ao", "null")?;
         init.set_option("pause", true)
     })
     .unwrap();

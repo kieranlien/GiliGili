@@ -215,7 +215,6 @@ mod tests {
         let (mpv, configured) = initialize_mpv(|init| {
             init.set_property("config", "no")?;
             init.set_property("vo", "libmpv")?;
-            init.set_option("ao", "null")?;
             init.set_option("video-sync", "audio")
         })
         .unwrap();

@@ -589,6 +589,7 @@ pub struct PlaybackStats {
     pub audio_bitrate: Option<u64>,
     pub av_offset_seconds: Option<f64>,
     pub buffer_seconds: Option<f64>,
+    pub buffer_end_seconds: Option<f64>,
     pub buffer_bytes: Option<u64>,
     pub input_bytes_per_second: Option<u64>,
 }

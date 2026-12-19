@@ -67,6 +67,10 @@ impl Measurements {
         }
     }
 
+    pub(super) fn invalidate_sample(&mut self) {
+        self.next_sample = None;
+    }
+
     pub(super) fn reset_render(&mut self) {
         self.render = RenderRate::default();
     }
@@ -309,6 +313,7 @@ fn playback_stats(mpv: &Mpv, video: bool, audio: bool, online: bool) -> Playback
         audio_bitrate: audio.then(|| unsigned(mpv, "audio-bitrate")).flatten(),
         av_offset_seconds: (video && audio).then(|| av_offset(mpv)).flatten(),
         buffer_seconds: cache.as_ref().and_then(|cache| cache.nonnegative(c"cache-duration")),
+        buffer_end_seconds: cache.as_ref().and_then(|cache| cache.nonnegative(c"cache-end")),
         buffer_bytes: cache.as_ref().and_then(|cache| cache.unsigned(c"fw-bytes")),
         input_bytes_per_second: cache
             .as_ref()
