@@ -115,6 +115,7 @@ impl VideoDetail {
 pub enum RequestError {
     Network(crate::network::NetworkFailure),
     PermissionDenied,
+    RiskControl,
     Retryable(String),
     InvalidResponse(String),
     Unavailable(String),
@@ -127,6 +128,7 @@ impl RequestError {
         match self {
             Self::Network(reason) => reason.explanation(),
             Self::PermissionDenied => "权限不足",
+            Self::RiskControl => "请求被风控拦截",
             Self::Retryable(_) => "请求失败",
             Self::InvalidResponse(_) => "响应格式有误",
             Self::Unavailable(_) | Self::PlaybackRestricted(_) => "内容不可用",
@@ -147,6 +149,7 @@ impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Network(failure) => f.write_str(failure.explanation()),
+            Self::RiskControl => f.write_str("B 站拦截了本次请求，可能需要安全验证。"),
             Self::PermissionDenied => f.write_str("没有权限访问此内容。"),
             Self::Retryable(message)
             | Self::InvalidResponse(message)

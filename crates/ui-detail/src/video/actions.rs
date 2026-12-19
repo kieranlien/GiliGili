@@ -451,6 +451,16 @@ impl DetailView {
                         }
                     })
             });
+        } else if matches!(error, RequestError::RiskControl)
+            && let Some(link) = self.share_link(self.selected_part(), None)
+        {
+            let url = link.to_url();
+            toast = toast.action(move |_, _, _| {
+                let url = url.clone();
+                Button::new("reaction-open-web")
+                    .child("打开网页版")
+                    .on_click(move |_, _, cx| cx.open_url(url.as_str()))
+            });
         }
         window.push_notification(toast, cx);
         cx.notify();

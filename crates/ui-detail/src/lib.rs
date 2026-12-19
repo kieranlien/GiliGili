@@ -3018,7 +3018,10 @@ impl DetailView {
                 )
                 .into_any_element(),
             Playback::Failed {
-                error: error @ (RequestError::Unavailable(_) | RequestError::PermissionDenied),
+                error:
+                    error @ (RequestError::Unavailable(_)
+                    | RequestError::PermissionDenied
+                    | RequestError::RiskControl),
                 ..
             } => stage
                 .child(

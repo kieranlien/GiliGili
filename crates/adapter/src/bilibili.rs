@@ -898,7 +898,8 @@ fn http_error(error: HttpError) -> RequestError {
 
 fn api_error(code: i32, message: Option<String>) -> RequestError {
     match code {
-        -101 | -401 => return RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
+        -401 => return RequestError::RiskControl,
+        -101 => return RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
         -111 => return RequestError::Unavailable("操作未完成。".into()),
         -10403 => {
             return RequestError::Unavailable(
@@ -951,9 +952,20 @@ mod tests {
             assert!(matches!(error, RequestError::InvalidResponse(_)));
             assert!(error.can_retry());
         }
-        let denied = decode(r#"{"code":-401,"data":[]}"#).unwrap().into_data().unwrap_err();
+        let denied = decode(r#"{"code":-101,"data":[]}"#).unwrap().into_data().unwrap_err();
         assert!(denied.needs_sign_in());
         assert!(!denied.can_retry());
+    }
+
+    #[test]
+    fn risk_control_does_not_prompt_for_login() {
+        let wire =
+            serde_json::from_str(r#"{"code":-401,"message":"非法访问","data":{"v_voucher":"private"}}"#)
+                .unwrap();
+        let error = Envelope::<u64>::decode(wire).unwrap().into_data().unwrap_err();
+        assert!(!error.needs_sign_in());
+        assert!(!error.can_retry());
+        assert!(error.to_string().contains("安全验证"));
     }
 
     #[test]

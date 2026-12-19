@@ -313,8 +313,8 @@ fn http_error(error: HttpError) -> AuthError {
 
 fn platform_error(code: i32) -> AuthError {
     match code {
-        -101 | -401 => AuthError::Expired,
-        -352 | -412 | -429 | -509 => AuthError::RiskControl,
+        -101 => AuthError::Expired,
+        -352 | -401 | -412 | -429 | -509 => AuthError::RiskControl,
         _ => AuthError::Rejected(code),
     }
 }
@@ -330,6 +330,12 @@ mod tests {
         assert!(matches!(qr_pending(86038), Ok(Some(QrPoll::Expired))));
         assert!(matches!(qr_pending(0), Ok(None)));
         assert!(matches!(qr_pending(-352), Err(AuthError::RiskControl)));
+    }
+
+    #[test]
+    fn risk_control_does_not_expire_the_session() {
+        assert_eq!(platform_error(-401), AuthError::RiskControl);
+        assert_eq!(platform_error(-101), AuthError::Expired);
     }
 
     #[test]
