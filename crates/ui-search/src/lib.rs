@@ -48,7 +48,7 @@ use ui_kit::ui::{
     grid::{CardGrid, GridSelection, adjacent_category},
 };
 use filters::{FilterVisit, SearchFilters};
-use follow::SearchFollows;
+use ui_core::card_follow::CardFollows;
 use hints::BrowseHints;
 
 const PLACEHOLDER: &str = "搜索视频、番剧、UP主...";
@@ -550,7 +550,7 @@ impl SearchView {
             embedded_player_visible: false,
             _input_events: input_events,
             _browse_hints: browse_hints,
-            _follow_changes: cx.observe_global::<SearchFollows>(|_, cx| cx.notify()),
+            _follow_changes: cx.observe_global::<CardFollows>(|_, cx| cx.notify()),
             _search_settings: cx.observe_global::<SearchSettingsChanged>(Self::refresh_history),
             _data_restored: cx.observe_global::<DataRestored>(Self::refresh_history),
         }

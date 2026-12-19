@@ -4,6 +4,7 @@ mod lightbox;
 pub mod pictures;
 mod video_card;
 mod video_tile;
+mod season_card;
 
 use gpui_kit::{Context, FocusHandle, Window, prelude::*};
 
@@ -15,6 +16,7 @@ pub use video_card::{
     VideoCreator, WriteResult,
 };
 pub use video_tile::VideoTile;
+pub use season_card::SeasonAction;
 
 gpui_kit::actions!(gallery, [CloseGallery]);
 

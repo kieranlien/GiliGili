@@ -25,8 +25,8 @@ use gpui_kit::{
     base::Tabs,
     black,
     component::{
-        button::{Button, ButtonCustomVariant, ButtonVariants},
-        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+        button::{Button, ButtonVariants},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -34,13 +34,13 @@ use gpui_kit::{
 };
 
 use ui_core::feed::{BrowseIdentity, Reader};
-use ui_kit::gallery::{CoverActivation, VideoCover};
+use ui_kit::gallery::{CardMenu, CardOverlay, CoverActivation, SeasonAction, VideoCover};
 use ui_core::snapshot::{AppendPage, LoadMode, Read, SnapshotRead};
 use crate::{
     MainView, PageContent, PageState, PlaybackLink,
     browse_nav::{BrowseSubpage, FilmTab, PgcCardList as CardList, PgcMode as Mode},
     content::{
-        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category, copy_link_menu,
+        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
         selection_outline,
     },
     navigation::{Route, Subpage, chrome::ToolbarTab},
@@ -416,7 +416,7 @@ impl<'a> PgcRows<'a> {
                 let card = &cards[index];
                 PgcCardPreview::Scheduled(
                     card,
-                    card.season_id.is_some_and(|id| library.follows_anime(id)),
+                    card.season_id.is_some_and(|id| library.follows(BrowseKind::Anime, id)),
                 )
             }
             Self::Following(items) => {
@@ -1665,69 +1665,38 @@ impl MainView {
                             .when(selected, |card| card.child(selection_outline(palette)));
                         let tile = keyboard.track_hover(tile, card.target);
                         if let PgcCardPreview::Following(item, _) = preview {
-                            let visit = Rc::downgrade(&page);
-                            let id = item.id;
-                            let kind = style.kind;
-                            let menu = view.follow_menu(item, kind, cx);
-                            let control_size = px(26. * scale);
-                            let control_border = white().opacity(0.5);
-                            let control_colors = ButtonCustomVariant::new(cx)
-                                .color(control_border)
-                                .foreground(white())
-                                .hover(black().opacity(0.88))
-                                .active(black().opacity(0.94));
-                            let hover_button = |id, icon, label| {
-                                ui::page::icon_button(id, icon, label)
-                                    .custom(control_colors)
-                                    .outline()
-                                    .p_0()
-                                    .size(control_size)
-                                    .bg(black().opacity(0.76))
-                                    .border_color(control_border)
-                            };
-                            tile.group("follow-card")
-                                .child(
-                                    div()
-                                        .id("follow-card-actions")
-                                        .absolute()
-                                        .right_2()
-                                        .top(style.layout.cover - control_size - px(16. * scale))
-                                        .flex()
-                                        .gap_1()
-                                        .opacity(if selected || window.last_input_was_touch() {
-                                            1.
-                                        } else {
-                                            0.
-                                        })
-                                        .group_hover("follow-card", |controls| controls.opacity(1.))
-                                        .child(
-                                            hover_button("follow-play", IconName::Play, "继续观看")
-                                                .on_click(cx.listener(move |view, _, window, cx| {
-                                                    if view.active_page(&visit).is_some() {
-                                                        view.activate_follow(
-                                                            kind,
-                                                            id,
-                                                            FollowAction::Resume,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                })),
-                                        )
-                                        .child(
-                                            hover_button("follow-menu", IconName::Ellipsis, "管理追番")
-                                                .dropdown_menu_with_anchor(
-                                                    Anchor::TopCenter,
-                                                    view.follow_menu(item, kind, cx),
-                                                ),
-                                        ),
-                                )
-                                .context_menu(menu)
-                                .into_any_element()
+                            view.follow_tile(tile, &page, item, kind, selected, cx)
                         } else {
+                            let play = preview.play(&page, kind, cx);
+                            let quick_look = preview.quick_look(&page, kind, cx);
                             let target = card.target;
-                            tile.context_menu(copy_link_menu(move || target.address()))
-                                .into_any_element()
+                            let known = match target {
+                                SeasonLink::Season(id) => Some(id),
+                                _ => card.season_id,
+                            }
+                            .is_some_and(|id| view.pgc_library.follows(kind, id));
+                            let follow = SeasonAction::new(card, kind, known, cx);
+                            let action = follow.clone();
+                            let play = Rc::new(play);
+                            let menu = CardMenu::new(None, move |menu, _, cx| {
+                                let play = play.clone();
+                                let mut menu = menu.item(
+                                    PopupMenuItem::new("播放")
+                                        .on_click(move |event, window, cx| play(event, window, cx)),
+                                );
+                                if let Some(cover) = quick_look(cx) {
+                                    menu = menu
+                                        .menu("视频速览与封面", Box::new(CoverActivation::Open(cover)));
+                                }
+                                if let Some(action) = &action {
+                                    menu = menu.item(action.item());
+                                }
+                                menu.separator()
+                                    .item(ui::feedback::copy_text_item("复制链接", target.address()))
+                            });
+                            menu.attach(tile.group(CardOverlay::GROUP).children(
+                                follow.map(|action| action.overlay(palette, scale).selected(selected)),
+                            ))
                         }
                     })
                 })
@@ -1745,6 +1714,32 @@ impl MainView {
         } else {
             PgcRows::Cards(state.active_cards())
         }
+    }
+
+    fn follow_tile(
+        &self,
+        tile: gpui_kit::Stateful<Div>,
+        page: &Rc<PageState>,
+        item: &FollowedSeason,
+        kind: BrowseKind,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let menu = CardMenu::new(None, self.follow_menu(item, kind, cx));
+        let visit = Rc::downgrade(page);
+        let id = item.id;
+        let scale = self.settings.scale();
+        let play = ui::toolbar::icon_button("follow-play", IconName::Play, "继续观看", 28. * scale)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                if view.active_page(&visit).is_some() {
+                    view.activate_follow(kind, id, FollowAction::Resume, window, cx);
+                }
+            }));
+        menu.attach(
+            tile.group(CardOverlay::GROUP)
+                .child(CardOverlay::new(play, scale).selected(selected)),
+        )
     }
 
     fn pgc_card(
@@ -1778,7 +1773,7 @@ impl MainView {
         let badge = card
             .badge
             .as_ref()
-            .map(|label| div().absolute().top_2().right_2().child(style.badge(label, palette)));
+            .map(|label| div().absolute().bottom_2().left_2().child(style.badge(label, palette)));
         let callout = callout.map(|label| {
             div().absolute().top_2().left_2().child(
                 ui::badge(palette, label, None, false)
@@ -1843,6 +1838,7 @@ impl MainView {
                     div()
                         .opacity(tile.visual.text)
                         .mt(layout.metadata_gap)
+                        .pr(ui::rem(22.))
                         .when(compact, |subtitle| subtitle.min_h(layout.metadata).w_full())
                         .when(!compact, |subtitle| subtitle.h(layout.metadata).truncate())
                         .text_size(px(12. * scale))

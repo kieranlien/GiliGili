@@ -368,8 +368,8 @@ impl PgcLibrary {
             .map_or_else(Vec::new, |library| library.select(filter, self.updates_only, self.sort))
     }
 
-    pub(super) fn follows_anime(&self, id: NonZeroU64) -> bool {
-        self.anime.library().is_some_and(|library| {
+    pub(super) fn follows(&self, kind: BrowseKind, id: NonZeroU64) -> bool {
+        self.list(kind).library().is_some_and(|library| {
             library
                 .items
                 .iter()
@@ -406,6 +406,7 @@ impl MainView {
         {
             return;
         }
+        ui_core::card_follow::CardFollows::apply_change(&change, cx);
         for kind in [BrowseKind::Anime, BrowseKind::Film] {
             if change.kind.is_some_and(|target| target != kind) {
                 continue;
@@ -1141,15 +1142,20 @@ impl MainView {
             .gap(px(gap))
             .child(coordinate_row)
             .children(recent.into_iter().enumerate().map(|(index, item)| {
-                div().flex_none().w(px(width)).child(Self::pgc_card(
-                    page,
-                    ("continue-following-card", item.id.get()),
-                    &PgcCardPreview::Following(item, FollowCardPresentation::Compact),
-                    super::PgcPoster::Rail { batch: prepared.clone(), index },
-                    style,
-                    palette,
-                    cx,
-                ))
+                let tile = div()
+                    .id(("continue-card", item.id.get()))
+                    .flex_none()
+                    .w(px(width))
+                    .child(Self::pgc_card(
+                        page,
+                        ("continue-following-card", item.id.get()),
+                        &PgcCardPreview::Following(item, FollowCardPresentation::Compact),
+                        super::PgcPoster::Rail { batch: prepared.clone(), index },
+                        style,
+                        palette,
+                        cx,
+                    ));
+                self.follow_tile(tile, page, item, BrowseKind::Anime, false, cx)
             }));
         Some(section.child(continue_following_rail(rail, row).children(arrows)))
     }

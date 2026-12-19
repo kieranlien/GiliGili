@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use ui_kit::{
-    gallery::VideoTile,
+    gallery::{CardMenu, CardOverlay, SeasonAction, VideoTile},
     ui::{
         self,
         grid::{CardGrid, selection_outline},
@@ -19,7 +19,8 @@ use ui_kit::{
     },
 };
 
-use super::{Results, SearchView, follow::FollowTarget};
+use super::{Results, SearchView};
+use ui_core::card_follow::FollowTarget;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CardKind {
@@ -384,6 +385,11 @@ impl SearchView {
                 .text_color(rgb(palette.ink))
                 .child(self.highlighted_title(&item.title, keyword))
         };
+        let interactive = focus.is_some();
+        let mut menu = match &item.kind {
+            SearchKind::Live(live) => Some(CardMenu::live(live.room)),
+            _ => CardMenu::managed(None, Some(&item.target), None),
+        };
         let card = match &item.kind {
             SearchKind::User(user) => {
                 let avatar_size = rems(if combined { 4.0 } else { 3.3 }).to_pixels(window.rem_size());
@@ -418,10 +424,11 @@ impl SearchView {
                     .rounded_md()
                     .bg(palette.surface_fill())
                     .child(profile.flex_1())
+                    .pr(ui::rem(24.))
                     .children(focus.as_ref().and(item.uid).map(|uid| {
                         card_action(
                             "search-user-follow-action",
-                            self.follow_control(FollowTarget::User(uid), "关注", None, cx),
+                            self.follow_control(FollowTarget::User(uid), "关注", cx),
                         )
                         .flex_none()
                         .self_center()
@@ -441,50 +448,46 @@ impl SearchView {
                     .h(cover_height);
                 let badge = self.season_badge(season);
                 let metadata = self.card_metadata(season_metadata(season));
-                let follow = focus
-                    .as_ref()
-                    .and(FollowTarget::season(&item.target, season.category))
-                    .map(|target| {
-                        let FollowTarget::Season(id, _) = target else {
-                            unreachable!()
-                        };
-                        let card = app_core::pgc_browse::PgcCard {
-                            target: app_core::pgc::SeasonLink::Season(id),
-                            season_id: Some(id),
-                            title: item.title.clone(),
-                            cover: item.cover.clone(),
-                            badge: None,
-                            details: Vec::new(),
-                        };
-                        card_action(
-                            "search-season-follow-action",
-                            self.follow_control(
-                                target,
-                                match season.category {
-                                    BrowseKind::Anime => "追番",
-                                    BrowseKind::Film => "追剧",
-                                },
-                                Some(card),
-                                cx,
-                            ),
-                        )
-                    });
+                let follow = if let Some(FollowTarget::Season(id, kind)) =
+                    FollowTarget::season(&item.target, season.category)
+                {
+                    let card = app_core::pgc_browse::PgcCard {
+                        target: app_core::pgc::SeasonLink::Season(id),
+                        season_id: Some(id),
+                        title: item.title.clone(),
+                        cover: item.cover.clone(),
+                        badge: None,
+                        details: Vec::new(),
+                    };
+                    let follow = SeasonAction::new(&card, kind, false, cx);
+                    let action = follow.clone();
+                    let link = card.target.address();
+                    menu = Some(CardMenu::new(None, move |mut menu, _, _| {
+                        if let Some(action) = &action {
+                            menu = menu.item(action.item()).separator();
+                        }
+                        menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
+                    }));
+                    follow
+                } else {
+                    None
+                };
+                let cover = cover.relative().children(
+                    follow
+                        .filter(|_| interactive)
+                        .map(|action| action.overlay(palette, tile.scale).selected(selected)),
+                );
                 if combined {
-                    let header = div()
-                        .flex()
-                        .items_start()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(badge.flex_none())
-                                .child(title().flex_1().line_clamp(1).text_ellipsis()),
-                        )
-                        .children(follow.map(|action| action.flex_none()));
+                    let header = div().flex().items_start().gap_2().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(badge.flex_none())
+                            .child(title().flex_1().line_clamp(1).text_ellipsis()),
+                    );
                     div()
                         .flex()
                         .items_start()
@@ -501,33 +504,24 @@ impl SearchView {
                                 .flex_col()
                                 .gap_2()
                                 .child(header)
-                                .child(metadata)
-                                .children(
-                                    season
-                                        .synopsis
-                                        .as_ref()
-                                        .map(|synopsis| self.card_description(synopsis, 2)),
-                                ),
+                                .child(metadata.pr(ui::rem(22.)))
+                                .children(season.synopsis.as_ref().map(|synopsis| {
+                                    self.card_description(synopsis, 2).pr(ui::rem(22.))
+                                })),
                         )
                 } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(cover)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .items_start()
-                                .child(badge)
-                                .child(title())
-                                .child(metadata),
-                        )
-                        .children(follow.map(|action| action.mt_auto().self_start().max_w_full()))
+                    div().flex().flex_col().gap_2().child(cover).child(
+                        div()
+                            .min_w_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .items_start()
+                            .child(badge)
+                            .child(title())
+                            .child(metadata.pr(ui::rem(22.))),
+                    )
                 }
             }
             SearchKind::Live(live) => {
@@ -554,13 +548,10 @@ impl SearchView {
                             .text_xs()
                             .child(format!("{} 人观看", ui::abbreviated_count(count)))
                     }));
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(cover)
-                    .child(title())
-                    .child(self.card_metadata(live.author.iter().chain(&live.category).cloned()))
+                div().flex().flex_col().gap_1().child(cover).child(title()).child(
+                    self.card_metadata(live.author.iter().chain(&live.category).cloned())
+                        .pr(ui::rem(22.)),
+                )
             }
             _ => unreachable!(),
         };
@@ -570,7 +561,11 @@ impl SearchView {
             .min_w_0()
             .w_full()
             .when(selected, |card| card.child(selection_outline(palette)));
-        self.open_card(card, result, cx).into_any_element()
+        let card = self.open_card(card.group(CardOverlay::GROUP), result, cx);
+        match menu.filter(|_| interactive) {
+            Some(menu) => menu.attach(card),
+            None => card.into_any_element(),
+        }
     }
 
     fn card_metadata(&self, values: impl IntoIterator<Item = String>) -> Div {

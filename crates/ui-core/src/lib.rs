@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod actions;
 pub mod browser;
+pub mod card_follow;
 pub mod content_links;
 pub mod danmaku;
 pub mod diagnostics;
