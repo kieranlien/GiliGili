@@ -136,7 +136,7 @@ impl MainView {
         let os = cx.platform_info().os;
         let bindings = &self.settings.shortcuts;
         let hints = ShortcutHints::resolve(mode, application_shortcuts(), bindings, os, |action| {
-            self.application_shortcut_available(action, cx)
+            self.application_shortcut_available(action, window, cx)
         });
         self.guide.phase = Phase::Visible;
         self.guide.hints = hints;

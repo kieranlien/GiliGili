@@ -29,14 +29,21 @@ fn preview_title(title: Option<&str>, id: &VideoId) -> String {
 
 impl DetailView {
     pub fn playback_title(&self) -> String {
+        let (title, part) = self.playback_titles();
+        title_with_suffix(&title, part)
+    }
+
+    pub(super) fn playback_titles(&self) -> (String, Option<&str>) {
         if let Some(season) = self.mode.season() {
-            let title = title_with_suffix(&season.work.title, Some(&season.episode().title));
-            if !title.is_empty() {
-                return title;
+            if !season.work.title.trim().is_empty() {
+                return (season.work.title.trim().to_owned(), Some(&season.episode().title));
+            }
+            if !season.episode().title.trim().is_empty() {
+                return (season.episode().title.trim().to_owned(), None);
             }
         }
         if let Some(path) = self.mode.file_path() {
-            return local_title(path);
+            return (local_title(path), None);
         }
         if let Load::Ready(video) = &self.detail
             && !video.detail.title.trim().is_empty()
@@ -45,11 +52,23 @@ impl DetailView {
             let part = (detail.parts().len() > 1)
                 .then(|| detail.part(self.selected_part()).ok())
                 .flatten();
-            return title_with_suffix(&detail.title, part.map(|part| part.title.as_str()));
+            return (detail.title.trim().to_owned(), part.map(|part| part.title.as_str()));
         }
-        self.mode.video_link().map_or_else(String::new, |link| {
+        let title = self.mode.video_link().map_or_else(String::new, |link| {
             preview_title(self.card.as_ref().map(|card| card.title.as_str()), &link.id)
-        })
+        });
+        (title, None)
+    }
+
+    pub(super) fn playback_owner(&self) -> Option<&str> {
+        match (&self.detail, &self.card) {
+            _ if self.playback_kind().is_local_file() => None,
+            (Load::Ready(video), _) => Some(video.detail.owner.as_str()),
+            (_, Some(card)) => Some(card.owner.as_str()),
+            _ => None,
+        }
+        .map(str::trim)
+        .filter(|owner| !owner.is_empty())
     }
 
     pub(super) fn fullscreen_header(
@@ -59,13 +78,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let owner = match (&self.detail, &self.card) {
-            _ if self.playback_kind().is_local_file() => None,
-            (Load::Ready(video), _) => Some(video.detail.owner.as_str()),
-            (_, Some(card)) => Some(card.owner.as_str()),
-            _ => None,
-        }
-        .filter(|owner| !owner.is_empty());
+        let owner = self.playback_owner();
         let back = player::vod::icon_control("fullscreen-back", "arrow-left", "退出全屏", cx)
             .tooltip(player::EXIT_FULLSCREEN_TOOLTIP)
             .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)));

@@ -124,6 +124,20 @@ impl LiveView {
                 && self.chat_region().contains_focused(window, cx)
     }
 
+    pub fn handle_playback_key(
+        &mut self,
+        shortcut: Shortcut,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        !self.pressed_keys.accept(event, shortcut, cx) || self.playback_key(shortcut, window, cx)
+    }
+
+    pub fn on_key_up(&mut self, event: &gpui_kit::KeyUpEvent) -> bool {
+        self.pressed_keys.release(event)
+    }
+
     pub(super) fn playback_key(
         &mut self,
         shortcut: Shortcut,

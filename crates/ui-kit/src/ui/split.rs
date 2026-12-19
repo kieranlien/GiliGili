@@ -118,7 +118,7 @@ pub fn rail_handle<T: 'static, E: Render + 'static>(
                 ResizeHandleState::Idle
             };
             if !show_idle && matches!(state, ResizeHandleState::Idle) {
-                return None;
+                return Some(Empty.into_any_element());
             }
             resize_rail(handle.axis(), handle.edge(), palette, state).map(IntoElement::into_any_element)
         }))

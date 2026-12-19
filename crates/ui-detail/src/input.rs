@@ -291,11 +291,20 @@ impl DetailView {
         if !pane.permits_playback_shortcut(shortcut, self.is_theater(window)) {
             return;
         }
-        if (shortcut != Shortcut::Like && !self.pressed_keys.accept(event, shortcut, cx))
-            || self.playback_key(shortcut, event, window, cx)
-        {
+        if self.handle_playback_key(shortcut, event, window, cx) {
             cx.stop_propagation();
         }
+    }
+
+    pub fn handle_playback_key(
+        &mut self,
+        shortcut: Shortcut,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        (shortcut != Shortcut::Like && !self.pressed_keys.accept(event, shortcut, cx))
+            || self.playback_key(shortcut, event, window, cx)
     }
 
     pub fn rate_shortcut(&mut self, shortcut: Shortcut, cx: &mut Context<Self>) {
@@ -435,7 +444,7 @@ impl DetailView {
         true
     }
 
-    pub(super) fn on_key_up(
+    pub fn on_key_up(
         &mut self,
         event: &gpui_kit::KeyUpEvent,
         window: &mut Window,

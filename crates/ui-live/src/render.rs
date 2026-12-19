@@ -95,14 +95,12 @@ impl Render for LiveView {
                 if !view.shortcut_region(shortcut, window, cx) {
                     return;
                 }
-                if !view.pressed_keys.accept(event, shortcut, cx)
-                    || view.playback_key(shortcut, window, cx)
-                {
+                if view.handle_playback_key(shortcut, event, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .on_key_up(cx.listener(|view, event, _, cx| {
-                if view.pressed_keys.release(event) {
+                if view.on_key_up(event) {
                     cx.stop_propagation();
                 }
             }))
@@ -612,18 +610,11 @@ impl LiveView {
                     view.dismiss_control_menu(window, cx);
                 }
             }));
-        let activation = if panel == Panel::Volume {
-            MenuActivation::Click
-        } else {
-            MenuActivation::Hover(
-                move |view: &mut Self,
-                      event: &MenuEvent,
-                      window: &mut Window,
-                      cx: &mut Context<Self>| {
-                    view.hover_control_menu(panel, *event, window, cx);
-                },
-            )
-        };
+        let activation = MenuActivation::Hover(
+            move |view: &mut Self, event: &MenuEvent, window: &mut Window, cx: &mut Context<Self>| {
+                view.hover_control_menu(panel, *event, window, cx);
+            },
+        );
         menu::render_popover(id, popover, content, activation, cx)
     }
 
@@ -751,13 +742,7 @@ impl LiveView {
                 tools
                     .child(
                         player::menu_row(Button::new("live-audio").label("仅播放音频"), "sound-high")
-                            .when_some(
-                                cx.global::<ui_core::services::CurrentSettings>()
-                                    .0
-                                    .shortcuts
-                                    .label(Shortcut::AudioOnly, cx.platform_info().os),
-                                |button, key| button.child(gpui_kit::component::kbd::Kbd::label(key)),
-                            )
+                            .children(player::menu_shortcut(Shortcut::AudioOnly, cx))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.set_audio_only(true, window, cx);
                             })),
@@ -852,14 +837,23 @@ impl LiveView {
         Some(self.playback_popover(Panel::Stream, trigger, content, cx))
     }
 
+    pub fn volume_controls(
+        &self,
+        menu: VolumeMenu,
+        trigger: impl FnOnce(&'static str, &'static str, String) -> Button,
+        cx: &Context<Self>,
+    ) -> (Button, Option<Div>) {
+        self.volume
+            .menu(self.prefs.volume, menu, trigger, Self::on_volume_action, cx)
+    }
+
     fn volume_popover(
         &self,
         available: [f32; 2],
         palette: Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (trigger, content) = self.volume.menu(
-            self.prefs.volume,
+        let (trigger, content) = self.volume_controls(
             VolumeMenu {
                 open: self.control_menu.active() == Some(Panel::Volume),
                 palette,
@@ -874,7 +868,6 @@ impl LiveView {
                 )
                 .when(self.control_menu.active().is_none(), |trigger| trigger.tooltip(label))
             },
-            Self::on_volume_action,
             cx,
         );
         let content = content.map(|content| {
@@ -1206,12 +1199,23 @@ impl LiveView {
             )
     }
 
-    pub fn audio_statistics(&self, cx: &App) -> Div {
-        self.info_panel(self.palette.player(), cx)
-    }
-
-    pub fn audio_volume(&self, cx: &Context<Self>) -> Div {
-        self.volume.inline(self.prefs.volume, Self::on_volume_action, cx)
+    pub fn audio_statistics(
+        &self,
+        back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        player::statistics::Panel {
+            status: self.active().map(|active| &active.status),
+            media_id: None,
+            mode: media_core::playback::Mode::Live { audio_only: true },
+            rates: Default::default(),
+        }
+        .render(
+            self.palette.player(),
+            back,
+            cx.listener(|view, _, window, cx| view.load(window, cx)),
+            cx,
+        )
     }
 
     pub fn audio_lines(&self, cx: &Context<Self>) -> Option<Div> {
@@ -1222,7 +1226,7 @@ impl LiveView {
 
     fn info_panel(&self, palette: Palette, cx: &App) -> Div {
         let rates = self.frame.read(cx).rates(self.danmaku_fps(cx));
-        player::statistics::body(self.active().map(|active| &active.status), None, rates, palette)
+        player::statistics::body(self.active().map(|active| &active.status), rates, palette)
     }
 
     fn share_panel(&self, palette: Palette, cx: &Context<Self>) -> Div {

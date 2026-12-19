@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, Bounds, Context, Entity, FocusHandle, TextAlign, TextRun, Window,
+    App, Bounds, Context, Entity, FocusHandle, Pixels, TextAlign, TextRun, Window,
     base::slider::{Slider, SliderIndicator, SliderState, SliderThumb, SliderTrack},
     canvas, div, fill, point, size,
     prelude::*,
@@ -19,6 +19,7 @@ pub(super) const STRIP_INSET: f32 = 12.;
 struct Sample {
     position: f64,
     duration: f64,
+    buffer_end: f64,
     seekable: bool,
     dragging: bool,
 }
@@ -56,9 +57,9 @@ impl Sample {
         }
     }
 
-    fn fraction(self) -> f32 {
-        if self.duration > 0. {
-            (self.position / self.duration).clamp(0., 1.) as f32
+    fn fraction(self, seconds: f64) -> f32 {
+        if self.duration > 0. && seconds.is_finite() {
+            (seconds / self.duration).clamp(0., 1.) as f32
         } else {
             0.
         }
@@ -70,6 +71,7 @@ impl From<(&Status, &Progress)> for Sample {
         Self {
             position: progress.position(status.position),
             duration: status.duration,
+            buffer_end: status.stats.buffer_end_seconds.unwrap_or_default(),
             seekable: super::seek::can_seek(status),
             dragging: matches!(progress, Progress::Dragging(_)),
         }
@@ -165,9 +167,7 @@ impl ProgressViews {
             && (force || self.time.read(cx).label.position != sample.position as u64);
         self.track.update(cx, |track, cx| {
             let width = f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
-            let changed = track
-                .paint
-                .update(sample.fraction(), width, visible, force || publish_value);
+            let changed = track.paint.update(sample, width, visible, force || publish_value);
             let style_changed = track.seekable != sample.seekable || track.accent != accent;
             track.seekable = sample.seekable;
             track.accent = accent;
@@ -214,18 +214,31 @@ impl ProgressViews {
 struct Paint {
     active: bool,
     fraction: f32,
+    buffered: f32,
 }
 
 impl Paint {
-    fn update(&mut self, fraction: f32, width: f32, active: bool, force: bool) -> bool {
+    fn update(&mut self, sample: Sample, width: f32, active: bool, force: bool) -> bool {
         let revealed = active && !self.active;
         self.active = active;
-        let moved = (fraction - self.fraction).abs() * width >= 1.;
-        if (force || revealed || active && moved) && self.fraction != fraction {
-            self.fraction = fraction;
-            true
-        } else {
-            false
+        let fraction = sample.fraction(sample.position);
+        let buffered = sample.fraction(sample.buffer_end);
+        let moved = (fraction - self.fraction).abs().max((buffered - self.buffered).abs()) * width >= 1.;
+        if !(force || revealed || active && moved) {
+            return false;
+        }
+        let changed = self.fraction != fraction || self.buffered != buffered;
+        self.fraction = fraction;
+        self.buffered = buffered;
+        changed
+    }
+
+    fn paint_buffer(&self, mut rail: Bounds<Pixels>, radius: Pixels, window: &mut Window) {
+        if self.buffered > self.fraction {
+            rail.size.width *= self.buffered;
+            window.paint_quad(
+                fill(rail, rgb(player_color::INK).opacity(vod::BUFFER_OPACITY)).corner_radii(radius),
+            );
         }
     }
 }
@@ -275,6 +288,17 @@ impl Render for ProgressTrack {
                             .h(px(vod::RAIL_HEIGHT))
                             .rounded(px(vod::RAIL_HEIGHT / 2.))
                             .bg(rgb(player_color::TRACK))
+                            .when(interactive && self.paint.buffered > percent, |rail| {
+                                rail.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .w(relative(self.paint.buffered))
+                                        .h_full()
+                                        .rounded(px(vod::RAIL_HEIGHT / 2.))
+                                        .bg(rgb(player_color::INK).opacity(vod::BUFFER_OPACITY)),
+                                )
+                            })
                             .when(interactive, |rail| {
                                 rail.child(
                                     div()
@@ -324,20 +348,17 @@ impl Render for ProgressTrack {
                                         let Some(track) = track.upgrade() else {
                                             return false;
                                         };
-                                        let percent = track
-                                            .read(cx)
-                                            .slider
-                                            .read(cx)
-                                            .percentage()
-                                            .end
-                                            .clamp(0., 1.);
-                                        let rail = Bounds::new(
+                                        let track = track.read(cx);
+                                        let percent =
+                                            track.slider.read(cx).percentage().end.clamp(0., 1.);
+                                        let mut rail = Bounds::new(
                                             point(bounds.left(), bounds.top() + px(vod::RAIL_TOP)),
-                                            size(bounds.size.width * percent, px(vod::RAIL_HEIGHT)),
+                                            size(bounds.size.width, px(vod::RAIL_HEIGHT)),
                                         );
-                                        window.paint_quad(
-                                            fill(rail, accent).corner_radii(px(vod::RAIL_HEIGHT / 2.)),
-                                        );
+                                        let radius = px(vod::RAIL_HEIGHT / 2.);
+                                        track.paint.paint_buffer(rail, radius, window);
+                                        rail.size.width *= percent;
+                                        window.paint_quad(fill(rail, accent).corner_radii(radius));
                                         if !disabled {
                                             let center = point(rail.right(), rail.center().y);
                                             let circle = |diameter: f32, color| {
@@ -508,8 +529,10 @@ impl Render for ProgressMeter {
             move |bounds, _, window, cx| {
                 window.paint_region(bounds, cx, move |window, cx| {
                     if let Some(meter) = meter.upgrade() {
+                        let paint = &meter.read(cx).paint;
+                        paint.paint_buffer(bounds, px(0.), window);
                         let mut filled = bounds;
-                        filled.size.width *= meter.read(cx).paint.fraction;
+                        filled.size.width *= paint.fraction;
                         window.paint_quad(fill(filled, rgb(player_color::INK)));
                     }
                     false
@@ -560,9 +583,7 @@ impl DetailView {
             controls.progress.sync_watched(self, window, cx);
         });
         self.progress_meter.update(cx, |meter_view, cx| {
-            let moved = meter_view
-                .paint
-                .update(sample.fraction(), width * scale, meter, meter && force);
+            let moved = meter_view.paint.update(sample, width * scale, meter, meter && force);
             if meter_view.style != style || moved && !window.repaint_region(cx.entity_id()) {
                 meter_view.style = style;
                 cx.notify();
@@ -632,6 +653,7 @@ mod tests {
                         Sample {
                             position,
                             duration: 100.,
+                            buffer_end: 75.,
                             seekable: true,
                             dragging: false,
                         },
@@ -647,6 +669,7 @@ mod tests {
             cx.update(|window, cx| {
                 let strip = strip.read(cx);
                 let track = strip.views.track.read(cx);
+                assert_eq!(track.paint.buffered, 0.75);
                 assert_eq!(track.slider.read(cx).percentage().end, (position / 100.) as f32);
                 assert_eq!(strip.views.time.read(cx).label.position, position as u64);
                 if position >= 99.5 {
@@ -667,11 +690,13 @@ mod tests {
                     let sample = Sample {
                         position: 25.,
                         duration: 100.,
+                        buffer_end: 65.,
                         seekable: true,
                         dragging,
                     };
                     strip.views.sync(sample, true, false, 0x123456, window, cx);
                     let track = strip.views.track.read(cx);
+                    assert_eq!(track.paint.buffered, 0.65);
                     assert_eq!(track.slider.read(cx).percentage().end, if dragging { 1. } else { 0.25 });
                     assert_eq!(strip.views.time.read(cx).label.position, 25);
                 })
@@ -720,21 +745,55 @@ mod tests {
     }
 
     #[test]
+    fn buffer_repaints_independently_and_resets_on_seek_or_missing_data() {
+        use super::{Progress, Status};
+        let mut status = Status {
+            position: 10.,
+            duration: 100.,
+            ..Default::default()
+        };
+        let mut paint = Paint::default();
+        let sample = |status: &Status| Sample::from((status, &Progress::Following));
+        assert!(paint.update(sample(&status), 500., true, false));
+        assert_eq!(paint.buffered, 0.);
+        status.stats.buffer_end_seconds = Some(40.);
+        assert!(paint.update(sample(&status), 500., true, false));
+        assert_eq!((paint.fraction, paint.buffered), (0.1, 0.4));
+        status.position = 11.;
+        assert!(paint.update(sample(&status), 500., true, false));
+        assert_eq!(paint.buffered, 0.4);
+        status.stats.buffer_end_seconds = Some(101.);
+        assert!(paint.update(sample(&status), 500., true, false));
+        assert_eq!(paint.buffered, 1.);
+        status.position = 2.;
+        status.stats.buffer_end_seconds = Some(15.);
+        assert!(paint.update(sample(&status), 500., true, false));
+        assert_eq!(paint.buffered, 0.15);
+        status.stats.buffer_end_seconds = None;
+        assert!(paint.update(sample(&status), 500., true, false));
+        assert_eq!(paint.buffered, 0.);
+    }
+
+    fn at(position: f64) -> Sample {
+        Sample { position, duration: 1., ..Default::default() }
+    }
+
+    #[test]
     fn hidden_progress_keeps_its_visual_position_until_revealed() {
         let mut paint = Paint::default();
-        assert!(paint.update(0.25, 128., true, false));
-        assert!(!paint.update(0.5, 128., false, false));
+        assert!(paint.update(at(0.25), 128., true, false));
+        assert!(!paint.update(at(0.5), 128., false, false));
         assert_eq!(paint.fraction, 0.25);
-        assert!(paint.update(0.5, 128., true, false));
+        assert!(paint.update(at(0.5), 128., true, false));
         assert_eq!(paint.fraction, 0.5);
     }
 
     #[test]
     fn routine_motion_repaints_after_one_physical_pixel() {
         let mut paint = Paint::default();
-        assert!(paint.update(0.5, 128., true, false));
-        assert!(!paint.update(0.5 + 1. / 256., 128., true, false));
-        assert!(paint.update(0.5 + 1. / 128., 128., true, false));
+        assert!(paint.update(at(0.5), 128., true, false));
+        assert!(!paint.update(at(0.5 + 1. / 256.), 128., true, false));
+        assert!(paint.update(at(0.5 + 1. / 128.), 128., true, false));
     }
 
     #[test]

@@ -363,6 +363,7 @@ impl MainView {
         &self,
         active: Option<Destination>,
         layout: SidebarLayout,
+        audio: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -432,7 +433,20 @@ impl MainView {
             );
         let divider = palette.navigation_divider();
         let sidebar = sidebar.when(divider.a > 0., |sidebar| {
-            sidebar.child(div().absolute().right_0().top_0().bottom_0().w(px(1.)).bg(divider))
+            let bottom = if audio {
+                crate::background_playback::AUDIO_HEIGHT
+            } else {
+                0.
+            };
+            sidebar.child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom(px(bottom))
+                    .w(px(1.))
+                    .bg(divider),
+            )
         });
         if !resizable {
             return sidebar;

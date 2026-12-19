@@ -2085,7 +2085,7 @@ impl DetailView {
         let transport_changed = status.presentation_changed(&current)
             || self.media.audio_only
                 && (status.position as u64 != current.position as u64
-                    || status.duration != current.duration);
+                    || audio::buffered_until(status) != audio::buffered_until(&current));
         let pip_progress_changed = self.player_window.in_pip()
             && (status.position != current.position || status.duration != current.duration);
         let stats_changed = self.control_menu.active() == Some(chrome::ControlPanel::Info)

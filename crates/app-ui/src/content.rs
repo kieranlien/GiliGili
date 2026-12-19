@@ -20,7 +20,7 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, PageState,
     navigation::{Destination, HomeTab, Page, Route, chrome::INSET},
-    shortcuts::GridCommand,
+    shortcuts::{GridCommand, PLAYBACK_SPACE, Shortcut},
     ui::{self, Palette},
 };
 
@@ -36,6 +36,16 @@ pub(crate) fn copy_link_menu(
 
 impl MainView {
     pub(crate) fn browse_grid_available(&self, command: GridCommand, cx: &App) -> bool {
+        if command == GridCommand::QuickLook
+            && self
+                .settings
+                .shortcuts
+                .keys(Shortcut::PlayPause, &[PLAYBACK_SPACE])
+                .any(|key| key == PLAYBACK_SPACE)
+            && self.background_audio(cx).is_some()
+        {
+            return false;
+        }
         if let Some(kind) = self.history.current().pgc_kind() {
             return self.pgc_grid_available(kind, command);
         }

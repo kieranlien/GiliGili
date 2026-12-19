@@ -1,23 +1,22 @@
 use gpui_kit::{
-    Anchor, Context, Div, Entity, Subscription, Window,
-    assets::IconName,
-    base::{
-        Slider, SliderTrack, SliderIndicator,
-        slider::{SliderState, SliderEvent, SliderValue},
-    },
+    Context, Div, Window, FontWeight,
     component::{
-        Disableable, Icon, Sizable,
+        Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
-        popover::Popover,
+        WindowExt,
     },
     div,
     prelude::*,
-    px, relative, rgb,
+    px, rgb,
 };
 use ui_core::{services::CurrentSettings, shortcuts::Shortcut};
 use ui_kit::ui::{
     self, Palette, page,
-    player::{self, BackgroundAudio, MiniPlayerToggle},
+    player::{
+        self, BackgroundAudio, MiniPlayerToggle,
+        menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent, MenuPanel},
+        volume::VolumeMenu,
+    },
 };
 use crate::{MainView, navigation::Route};
 
@@ -35,7 +34,7 @@ pub(crate) enum AudioPanel {
     Stats,
 }
 
-impl AudioPanel {
+impl MenuPanel for AudioPanel {
     fn trigger(self) -> Self {
         match self {
             Self::Volume | Self::Badge | Self::Speed | Self::Episodes => self,
@@ -44,46 +43,30 @@ impl AudioPanel {
     }
 }
 
-fn episode_trigger(label: Option<&'static str>, sidebar: bool) -> Option<&'static str> {
-    label.filter(|_| !sidebar)
-}
-
 struct BarLayout {
     compact: bool,
     show_time: bool,
-    cover: bool,
-    title_width: f32,
-    controls: f32,
+    center: f32,
 }
 
 impl BarLayout {
-    fn new(width: f32, scale: f32, badge: bool, artwork: bool, speed: bool, episodes: bool) -> Self {
+    fn new(width: f32, scale: f32, badge: bool, speed: bool, episodes: bool, long: bool) -> Self {
         let controls = 142.
             + if episodes { 46. } else { 0. }
             + if speed { 52. } else { 0. }
             + if badge { 94. * scale } else { 0. };
         let available = width - 2. * controls;
-        let compact = available < 410. * scale;
-        let show_time = available >= 192. * scale;
-        let time = if !show_time {
-            0.
-        } else if compact {
-            60.
-        } else {
-            124.
-        };
-        let center = available - 2. * time * scale;
-        let cover = artwork && center >= 180.;
-        let title_width = (center - 40. - if cover { 38. } else { 0. }).clamp(32., 400.);
-        Self { compact, show_time, cover, title_width, controls }
+        let full_time = if long { 150. } else { 116. } * scale;
+        let compact = available < 2. * full_time + 180.;
+        let time = if compact { 68. * scale } else { full_time };
+        let show_time = available >= 2. * time + 112.;
+        let center = available - if show_time { 2. * time } else { 0. };
+        Self { compact, show_time, center }
     }
-}
 
-struct Rail {
-    slider: Entity<SliderState>,
-    adjusting: bool,
-    hover: bool,
-    _events: Subscription,
+    fn title_width(&self, cover: bool) -> f32 {
+        (self.center - if cover { 80. } else { 0. }).clamp(32., 400.)
+    }
 }
 
 fn icon(id: &'static str, name: &'static str, label: impl Into<String>) -> Button {
@@ -99,103 +82,29 @@ fn icon(id: &'static str, name: &'static str, label: impl Into<String>) -> Butto
 }
 
 impl MainView {
-    fn audio_rail(
-        &self,
-        elapsed: u64,
-        total: u64,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let pos = elapsed as f32 / total.max(1) as f32;
-        let owner = cx.weak_entity();
-        let state = window.use_keyed_state("audio-rail", cx, |_, cx| {
-            let slider = cx.new(|_| SliderState::new().max(1.).step(0.).default_value(pos));
-            let events = cx.subscribe(&slider, move |rail: &mut Rail, _, event, cx| {
-                rail.adjusting = matches!(event, SliderEvent::Change(_));
-                if let SliderEvent::Release(value) = event {
-                    let _ = owner.update(cx, |main, cx| {
-                        if let Some(Route::Detail { view, .. }) = main.playback_route() {
-                            view.update(cx, |view, cx| view.seek_audio(value.end(), cx));
-                        }
-                    });
-                }
+    fn hover_audio_volume(&mut self, event: &MenuEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let target = HoverTarget {
+            panel: AudioPanel::Volume,
+            scope: HoverScope::Panel,
+            locked: window.has_active_dialog(cx) || self.audio_menu.active().is_some(),
+        };
+        if self
+            .audio_menu
+            .hover(target, *event, window, cx, |view, _, cx| {
+                view.audio_menu.close();
                 cx.notify();
-            });
-            Rail {
-                slider,
-                adjusting: false,
-                hover: false,
-                _events: events,
-            }
-        });
-        let rail = state.read(cx);
-        let slider = rail.slider.clone();
-        let expanded = rail.hover || rail.adjusting;
-        if !rail.adjusting && slider.read(cx).value() != SliderValue::Single(pos) {
-            slider.update(cx, |slider, cx| slider.set_value(pos, window, cx));
+            })
+            .is_some()
+        {
+            cx.notify();
         }
-        let height = 2.
-            + 2. * player::presence("audio-rail-hover", expanded, cx.reduce_motion(), window, cx)
-                .progress;
-        let fill = relative(slider.read(cx).percentage().end);
-        div().absolute().top_0().left_0().w_full().child(
-            div()
-                .id("rail-hotspot")
-                .w_full()
-                .on_hover(move |hover, _, cx| {
-                    state.update(cx, |rail, cx| {
-                        rail.hover = *hover;
-                        cx.notify();
-                    })
-                })
-                .child(
-                    Slider::new(&slider)
-                        .horizontal()
-                        .w_full()
-                        .accessibility_label("播放进度")
-                        .child(
-                            SliderTrack::new(&slider).w_full().h(px(8.)).cursor_pointer().child(
-                                SliderIndicator::new(&slider)
-                                    .h(px(height))
-                                    .w_full()
-                                    .bg(palette.chrome_divider())
-                                    .child(div().h_full().w(fill).bg(rgb(palette.accent))),
-                            ),
-                        ),
-                ),
-        )
-    }
-
-    fn audio_popup(
-        &self,
-        id: &'static str,
-        trigger: Button,
-        kind: AudioPanel,
-        content: Option<gpui_kit::AnyElement>,
-        cx: &Context<Self>,
-    ) -> Popover {
-        let open = self.audio_panel.map(AudioPanel::trigger) == Some(kind);
-        Popover::new(id)
-            .anchor(Anchor::BottomCenter)
-            .offset(px(8.))
-            .open(open)
-            .trigger(trigger.aria_expanded(open))
-            .on_open_change(cx.listener(move |view, opening: &bool, _, cx| {
-                if *opening {
-                    view.audio_panel = Some(kind);
-                } else if view.audio_panel.map(AudioPanel::trigger) == Some(kind) {
-                    view.audio_panel = None;
-                }
-                cx.notify();
-            }))
-            .children(content)
     }
 
     fn audio_panel_content(
         &self,
         route: &Route,
         panel: AudioPanel,
+        volume: Option<Div>,
         window: &mut Window,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -203,65 +112,82 @@ impl MainView {
         use AudioPanel::*;
         let live = matches!(route, Route::Live { .. });
         let width = match panel {
-            Volume => 180.,
+            Volume => player::volume::MENU_WIDTH,
             Stats => player::statistics::WIDTH,
             Tools => 204.,
             Speed => 236.,
             Episodes => 340.,
             _ => 300.,
         };
-        let item = |cx: &Context<Self>, id, label: &'static str, name: &'static str, kind| {
-            player::menu_row(Button::new(id).label(label), name).on_click(cx.listener(
-                move |main, _, _, cx| {
-                    main.audio_panel = Some(kind);
-                    cx.notify();
-                },
-            ))
+        let open = |kind| {
+            cx.listener(move |main, _, _, cx| {
+                main.audio_menu.open(kind);
+                cx.notify();
+            })
         };
+        let item = |id, label: &'static str, name: &'static str, kind| {
+            player::menu_row(Button::new(id).label(label), name).on_click(open(kind))
+        };
+        let back = matches!(panel, Timer | Quality)
+            .then(|| item("audio-back", "返回播放设置", "arrow-left", Tools));
         let body = match panel {
+            Volume => volume.unwrap_or_else(div),
             Tools => {
                 let mut menu = div().flex().flex_col().gap_1();
                 if let Route::Detail { view, .. } = route {
                     let repeat = view.read(cx).repeating();
                     let view = view.clone();
                     menu = menu
-                        .child(item(cx, "audio-quality", "音质", "sound-high", Quality))
-                        .child(item(cx, "audio-shutdown", "定时关闭", "clock", Timer))
+                        .child(item("audio-quality", "音质", "sound-high", Quality))
+                        .child(item("audio-shutdown", "定时关闭", "clock", Timer))
                         .child(
                             player::menu_row(
-                                Button::new("audio-repeat").label("单集循环").toggled(repeat),
+                                Button::new("audio-repeat")
+                                    .label("单集循环")
+                                    .selected(repeat)
+                                    .toggled(repeat),
                                 "repeat",
                             )
+                            .children(player::menu_shortcut(Shortcut::Repeat, cx))
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |view, cx| view.toggle_repeat(cx))
                             }),
                         );
                 } else {
                     menu = menu
-                        .child(item(cx, "audio-lines", "音频线路", "sound-high", Quality))
-                        .child(item(cx, "audio-shutdown", "定时关闭", "clock", Timer));
+                        .child(item("audio-lines", "音频线路", "sound-high", Quality))
+                        .child(item("audio-shutdown", "定时关闭", "clock", Timer));
                 }
-                menu.child(item(cx, "audio-stats", "视频统计信息", "chart-pie", Stats))
+                menu.child(
+                    item("audio-stats", player::statistics::AUDIO_TITLE, "chart-pie", Stats)
+                        .children(player::menu_shortcut(Shortcut::Stats, cx)),
+                )
             }
             Timer | Badge => {
                 self.timer.update(cx, |timer, cx| timer.set_layout(palette, live, cx));
                 div().child(self.timer.clone())
             }
+            Stats => {
+                let back = open(Tools);
+                match route {
+                    Route::Detail { view, .. } => view.update(cx, |view, cx| view.statistics(back, cx)),
+                    Route::Live { view, .. } => {
+                        view.update(cx, |view, cx| view.audio_statistics(back, cx))
+                    }
+                    _ => div(),
+                }
+            }
             _ => match route {
                 Route::Detail { view, .. } => view.update(cx, |view, cx| match panel {
-                    Volume => view.audio_volume(cx),
                     Quality => view
                         .audio_quality_panel(cx)
                         .unwrap_or_else(|| div().child("音质随原始音轨")),
                     Speed => view.speed_options(cx),
                     Episodes => view.audio_episode_picker(window, cx).unwrap_or_else(div),
-                    Stats => view.audio_statistics(),
                     _ => div(),
                 }),
                 Route::Live { view, .. } => view.update(cx, |view, cx| match panel {
-                    Volume => view.audio_volume(cx),
                     Quality => view.audio_lines(cx).unwrap_or_else(|| div().child("暂无可选线路")),
-                    Stats => view.audio_statistics(cx),
                     _ => div(),
                 }),
                 _ => div(),
@@ -274,9 +200,7 @@ impl MainView {
             .overflow_y_scroll()
             .text_sm()
             .text_color(rgb(palette.ink))
-            .when(panel.trigger() == Tools && panel != Tools, |row| {
-                row.child(item(cx, "audio-back", "返回播放设置", "arrow-left", Tools))
-            })
+            .children(back)
             .child(body)
     }
 
@@ -290,39 +214,85 @@ impl MainView {
     ) -> Option<gpui_kit::Stateful<Div>> {
         use AudioPanel::*;
         let route = self.playback_route()?;
-        let episodes = episode_trigger(
-            audio.episode_label,
-            matches!(route, Route::Detail { view, .. } if view.read(cx).episode_sidebar_visible(cx)),
-        );
-        let (meter, cover) = match route {
-            Route::Detail { view, .. } => (view.read(cx).audio_meter(), view.read(cx).audio_cover()),
-            Route::Live { view, .. } => (view.read(cx).audio_meter(), view.read(cx).audio_cover()),
+        let menu = VolumeMenu {
+            open: self.audio_menu.is_open_for(Volume),
+            palette: palette.player(),
+        };
+        let trigger = |_, name, label| icon("volume-trigger", name, label);
+        let (meter, cover, (volume_trigger, volume)) = match route {
+            Route::Detail { view, .. } => view.update(cx, |view, cx| {
+                (
+                    view.audio_meter(),
+                    view.audio_cover(),
+                    view.volume_controls(menu, trigger, cx),
+                )
+            }),
+            Route::Live { view, .. } => view.update(cx, |view, cx| {
+                (
+                    view.audio_meter(),
+                    view.audio_cover(),
+                    view.volume_controls(menu, trigger, cx),
+                )
+            }),
             _ => return None,
         };
         let mut content = self
-            .audio_panel
-            .map(|panel| self.audio_panel_content(route, panel, window, palette.player(), cx));
+            .audio_menu
+            .active()
+            .map(|panel| self.audio_panel_content(route, panel, volume, window, palette.player(), cx));
+        let badge = self.timer.read(cx).remaining_label();
+        let scale = cx.global::<CurrentSettings>().0.scale();
+        let layout = BarLayout::new(
+            width,
+            scale,
+            badge.is_some(),
+            audio.rate.is_some(),
+            audio.episode_label.is_some(),
+            audio.timeline.is_some_and(|time| time.total >= 3600),
+        );
+        let cover = cover.filter(|_| layout.center >= 200.);
+        let title_width = layout.title_width(cover.is_some());
         let spectrum = player::spectrum(meter, palette.accent, window, cx);
         let mut popup = |id, button, kind| {
-            let body = if self.audio_panel.map(AudioPanel::trigger) == Some(kind) {
-                content.take()
+            let body = if self.audio_menu.is_open_for(kind) {
+                content.take().map(|body| ui::theme::PlayerTheme::scope(body, cx))
             } else {
                 None
             };
-            self.audio_popup(
-                id,
-                button,
-                kind,
-                body.map(|body| ui::theme::PlayerTheme::scope(body, cx)),
-                cx,
-            )
-            .bg(rgb(palette.player().popover))
-            .border_color(palette.player().panel_border())
+            let popover = self
+                .audio_menu
+                .popover(id, kind, button)
+                .offset(px(8.))
+                .bg(rgb(palette.player().popover))
+                .border_color(palette.player().panel_border())
+                .on_open_change(cx.listener(move |view, opening: &bool, _, cx| {
+                    if *opening {
+                        view.audio_menu.open(kind);
+                    } else if view.audio_menu.is_open_for(kind) {
+                        view.audio_menu.close();
+                    }
+                    cx.notify();
+                }));
+            let activation = if kind == Volume {
+                MenuActivation::Hover(Self::hover_audio_volume)
+            } else {
+                MenuActivation::Click
+            };
+            menu::render_popover(id, popover, body, activation, cx)
         };
         let (toggle, label) = match audio.toggle {
-            Some(MiniPlayerToggle::Pause) => (IconName::Pause, "暂停音频"),
-            Some(MiniPlayerToggle::Resume) => (IconName::Play, "继续播放音频"),
-            None => (IconName::Play, audio.status),
+            Some(MiniPlayerToggle::Pause) => ("pause", "暂停音频"),
+            Some(MiniPlayerToggle::Resume) => ("play", "继续播放音频"),
+            None => ("play", audio.status),
+        };
+        let control = |id, name, label: &str, action| {
+            let binding = cx
+                .global::<CurrentSettings>()
+                .0
+                .shortcuts
+                .label(action, cx.platform_info().os);
+            icon(id, name, label)
+                .when_some(binding, |button, key| button.tooltip(format!("{label}  [{key}]")))
         };
         let left = div()
             .flex_1()
@@ -330,86 +300,129 @@ impl MainView {
             .flex()
             .items_center()
             .gap_1()
-            .when_some(audio.timeline, |group, (_, _, step)| {
-                group.child(icon("audio-rewind", "undo", format!("回退 {step} 秒")).on_click(
-                    cx.listener(|main, _, _, cx| {
-                        if let Some(Route::Detail { view, .. }) = main.playback_route() {
-                            view.update(cx, |view, cx| view.rewind_audio(cx));
-                        }
-                    }),
-                ))
+            .when_some(audio.episodes, |group, episodes| {
+                group.child(
+                    control("audio-previous", "skip-prev", "上一集", Shortcut::PreviousEpisode)
+                        .disabled(!episodes.previous)
+                        .on_click(cx.listener(|main, _, window, cx| {
+                            if let Some(Route::Detail { view, .. }) = main.playback_route() {
+                                view.update(cx, |view, cx| view.previous_audio(window, cx));
+                            }
+                        })),
+                )
             })
+            .when_some(
+                audio.timeline.filter(|t| audio.episodes.is_none() && t.seekable),
+                |group, time| {
+                    let step = time.step;
+                    group.child(
+                        control(
+                            "audio-rewind",
+                            "undo",
+                            &format!("回退 {step} 秒"),
+                            Shortcut::SeekBackward,
+                        )
+                        .on_click(cx.listener(|main, _, _, cx| {
+                            if let Some(Route::Detail { view, .. }) = main.playback_route() {
+                                view.update(cx, |view, cx| view.rewind_audio(cx));
+                            }
+                        })),
+                    )
+                },
+            )
             .child(
-                page::icon_button("audio-toggle", toggle, label)
-                    .custom(page::soft_accent_colors(palette, cx))
-                    .size(px(30.))
+                control("audio-toggle", toggle, label, Shortcut::PlayPause)
                     .disabled(audio.toggle.is_none())
                     .on_click(
                         cx.listener(|main, _, window, cx| main.toggle_background_player(window, cx)),
                     ),
             )
-            .when(audio.next, |group| {
-                group.child(icon("audio-next", "skip-next", "下一集").on_click(cx.listener(
-                    |main, _, window, cx| {
-                        if let Some(Route::Detail { view, .. }) = main.playback_route() {
-                            view.update(cx, |view, cx| view.next_audio(window, cx));
-                        }
-                    },
-                )))
+            .when_some(audio.episodes, |group, episodes| {
+                group.child(
+                    control("audio-next", "skip-next", "下一集", Shortcut::NextEpisode)
+                        .disabled(!episodes.next)
+                        .on_click(cx.listener(|main, _, window, cx| {
+                            if let Some(Route::Detail { view, .. }) = main.playback_route() {
+                                view.update(cx, |view, cx| view.next_audio(window, cx));
+                            }
+                        })),
+                )
             });
-        let badge = self.timer.read(cx).remaining_label();
-        let scale = cx.global::<CurrentSettings>().0.scale();
-        let layout = BarLayout::new(
-            width,
-            scale,
-            badge.is_some(),
-            cover.is_some(),
-            audio.rate.is_some(),
-            episodes.is_some(),
-        );
         let time = audio.timeline.map_or_else(
             || audio.status.to_owned(),
-            |(elapsed, total, _)| {
+            |time| {
                 let format = |s| page::duration_label(std::time::Duration::from_secs(s));
                 if layout.compact {
-                    format(elapsed)
+                    format(time.elapsed)
                 } else {
-                    format!("{} / {}", format(elapsed), format(total))
+                    format!("{} / {}", format(time.elapsed), format(time.total))
                 }
             },
         );
+        let title = audio.title;
+        let tooltip = audio
+            .subtitle
+            .as_ref()
+            .map_or_else(|| title.clone(), |line| format!("{title} · {line}"));
         let center = div()
             .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_w_0()
-            .gap(px(10.))
-            .when(layout.cover, |row| {
-                row.children(cover.map(|cover| {
+            .relative()
+            .when_some(cover, |row, cover| {
+                row.px(px(40.)).child(
                     div()
-                        .size(px(28.))
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .size(px(30.))
                         .rounded_md()
-                        .flex_none()
                         .overflow_hidden()
-                        .child(cover)
-                }))
+                        .child(cover),
+                )
             })
             .child(
                 Button::new("audio-title")
                     .ghost()
                     .small()
+                    .h(px(40.))
                     .min_w_0()
-                    .max_w(px(layout.title_width))
+                    .max_w(px(title_width))
                     .px_0()
-                    .tooltip(audio.title.clone())
-                    .accessibility_label(audio.title.clone())
-                    .child(div().min_w_0().truncate().text_sm().child(audio.title))
+                    .tooltip(tooltip.clone())
+                    .accessibility_label(tooltip)
+                    .child(
+                        div()
+                            .max_w(px(title_width))
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .max_w(px(title_width))
+                                    .truncate()
+                                    .text_center()
+                                    .text_sm()
+                                    .line_height(px(19.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.ink))
+                                    .child(title),
+                            )
+                            .children(audio.subtitle.map(|line| {
+                                div()
+                                    .max_w(px(title_width))
+                                    .truncate()
+                                    .text_center()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .text_color(rgb(palette.muted))
+                                    .child(line)
+                            })),
+                    )
                     .on_click(
                         cx.listener(|main, _, window, cx| main.restore_background_player(window, cx)),
                     ),
-            )
-            .child(spectrum);
+            );
         let restore = cx
             .global::<CurrentSettings>()
             .0
@@ -422,7 +435,7 @@ impl MainView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .min_w(px(layout.controls))
+                .min_w_0()
                 .gap_1()
                 .when(layout.show_time, |row| {
                     row.child(
@@ -446,7 +459,7 @@ impl MainView {
                         Badge,
                     ))
                 })
-                .when_some(episodes, |row, label| {
+                .when_some(audio.episode_label, |row, label| {
                     row.child(popup(
                         "audio-episodes",
                         player::vod::text_button("episode-trigger", "选集", cx)
@@ -484,27 +497,15 @@ impl MainView {
                         Speed,
                     ))
                 })
-                .child(popup(
-                    "audio-volume",
-                    icon(
-                        "volume-trigger",
-                        if audio.volume == 0 {
-                            "sound-off"
-                        } else {
-                            "sound-high"
-                        },
-                        format!("音量 {}%", audio.volume),
-                    ),
-                    Volume,
-                ))
+                .child(popup("audio-volume", volume_trigger, Volume))
                 .child(popup("audio-settings", icon("tools-trigger", "settings", "播放设置"), Tools))
                 .when(audio.restore, |row| {
                     row.child(icon("audio-restore", "media-video", restore).on_click(
                         cx.listener(|main, _, window, cx| main.restore_audio_video(window, cx)),
                     ))
                 })
-                .child(page::icon_button("audio-close", IconName::X, "停止播放并关闭").on_click(
-                    cx.listener(|main, _, window, cx| {
+                .child(icon("audio-close", "x", "停止播放并关闭").on_click(cx.listener(
+                    |main, _, window, cx| {
                         match main.history.current() {
                             Route::Detail { view, .. } => {
                                 view.update(cx, |view, cx| view.close_audio(window, cx))
@@ -516,15 +517,21 @@ impl MainView {
                         }
                         main.restore_page_focus(window, cx);
                         cx.notify();
-                    }),
-                ));
-        let rail = match audio.timeline {
-            Some((elapsed, total, _)) => self.audio_rail(elapsed, total, palette, window, cx),
-            None => div().absolute().top_0().w_full().h(px(2.)).bg(palette.chrome_divider()),
-        };
+                    },
+                )));
+        let rail = audio.timeline.map(|time| self.audio_rail(time, palette, window, cx));
         Some(
             div()
                 .id("global-audio-bar")
+                .track_focus(&self.audio_focus)
+                .focus_visible(move |bar| bar.border_1().border_color(rgb(palette.accent)))
+                .on_action(cx.listener(|main, _: &crate::Dismiss, window, cx| {
+                    if main.audio_menu.active().is_none() {
+                        main.restore_page_focus(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }))
                 .key_context(player::input::CONTROL_POPOVER)
                 .relative()
                 .w_full()
@@ -534,45 +541,34 @@ impl MainView {
                 .items_center()
                 .px(px(12.))
                 .pt(px(2.))
-                .bg(palette.chrome_fill())
+                .bg(palette.audio_material())
+                .children(ui::wallpaper::navigation_grain(palette))
+                .border_t_1()
+                .border_color(palette.navigation_divider())
                 .text_color(rgb(palette.ink))
+                .children(spectrum)
                 .child(left)
                 .child(center)
                 .child(right)
-                .child(rail),
+                .children(rail),
         )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BarLayout, episode_trigger};
+    use super::BarLayout;
 
     #[test]
-    fn picker_requires_queue_without_visible_sidebar() {
-        assert_eq!(episode_trigger(None, false), None);
-        assert_eq!(episode_trigger(None, true), None);
-        assert_eq!(episode_trigger(Some("选集"), true), None);
-        assert_eq!(episode_trigger(Some("合集"), false), Some("合集"));
-    }
-
-    #[test]
-    fn title_reserves_space_for_meter_and_controls() {
+    fn title_has_equal_space_on_both_sides_with_or_without_artwork() {
         let wide = BarLayout::new(1160., 1., false, true, true, false);
-        assert!(wide.cover && wide.show_time && !wide.compact);
-        assert_eq!(wide.title_width, 400.);
-        let narrow = BarLayout::new(664., 1., true, true, true, false);
-        assert!(!narrow.show_time && narrow.compact && !narrow.cover);
-        assert!(narrow.title_width + 40. <= 664. - 2. * (142. + 94. + 52.));
-        let plain = BarLayout::new(664., 1., false, false, true, false);
-        let queued = BarLayout::new(664., 1., false, true, true, true);
-        assert!(!queued.show_time && queued.compact);
-        assert!(queued.title_width + 40. + 38. <= 664. - 2. * (142. + 52. + 46.));
-        let timed = BarLayout::new(664., 1., true, true, true, true);
-        assert!(!timed.show_time && !timed.cover);
-        assert_eq!(timed.controls, queued.controls + 94.);
-        assert!(timed.title_width + 40. + timed.controls + 120. <= 664.);
-        assert!(plain.show_time && !plain.cover);
-        assert!(plain.title_width + 40. <= 664. - 2. * (142. + 52. + 60.));
+        assert!(wide.show_time && !wide.compact);
+        assert!(wide.title_width(true) + 80. + 2. * (240. + 116.) <= 1160.);
+        let narrow = BarLayout::new(610., 1., false, true, true, false);
+        assert!(!narrow.show_time && narrow.center < 200.);
+        assert_eq!(narrow.title_width(false), 130.);
+        let timed = BarLayout::new(860., 1., true, true, true, true);
+        assert!(!timed.show_time && timed.center < 200.);
+        assert!(timed.title_width(false) + 2. * (240. + 94.) <= 860.);
     }
 }

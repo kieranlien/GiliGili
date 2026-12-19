@@ -179,7 +179,7 @@ pub enum MenuActivation<F> {
 pub fn render_popover<T: 'static>(
     id: &'static str,
     popover: Popover,
-    content: Option<Stateful<Div>>,
+    content: Option<impl IntoElement>,
     activation: MenuActivation<impl Fn(&mut T, &MenuEvent, &mut Window, &mut Context<T>) + 'static>,
     cx: &Context<T>,
 ) -> Stateful<Div> {

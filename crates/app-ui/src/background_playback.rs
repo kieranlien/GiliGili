@@ -1,5 +1,6 @@
 mod resize;
 mod audio;
+mod audio_rail;
 pub(crate) use audio::{AudioPanel, AUDIO_HEIGHT};
 
 use gpui_kit::{
@@ -55,14 +56,6 @@ impl BackgroundPlayback {
         matches!(self.surface, BackgroundSurface::External)
     }
 
-    pub(crate) fn read_audio(route: &Route, cx: &App) -> Option<BackgroundAudio> {
-        match route {
-            Route::Live { view, .. } => view.read(cx).background_audio(),
-            Route::Detail { view, .. } => view.read(cx).background_audio(),
-            _ => None,
-        }
-    }
-
     fn embedded_focus(&self) -> Option<&FocusHandle> {
         match &self.surface {
             BackgroundSurface::Embedded { focus, .. } => Some(focus),
@@ -72,6 +65,14 @@ impl BackgroundPlayback {
 }
 
 impl MainView {
+    pub(crate) fn background_audio(&self, cx: &App) -> Option<BackgroundAudio> {
+        match self.playback_route()? {
+            Route::Live { view, .. } => view.read(cx).background_audio(),
+            Route::Detail { view, .. } => view.read(cx).background_audio(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn embedded_player(&self) -> Option<&BackgroundPlayback> {
         self.background_playback
             .as_ref()
@@ -126,39 +127,105 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         use ui_core::shortcuts::{Shortcut, ShortcutBindings};
-        let Some(audio) = self
-            .playback_route()
-            .and_then(|route| BackgroundPlayback::read_audio(route, cx))
-        else {
+        let Some(audio) = self.background_audio(cx) else {
             return;
         };
-        if !player::input::control_shortcuts_allowed(&window.context_stack())
-            || window.has_active_dialog(cx)
-        {
+        let contexts = window.context_stack();
+        if !player::input::control_shortcuts_allowed(&contexts) || window.has_active_dialog(cx) {
             return;
         }
-        match ShortcutBindings::resolve(&event.keystroke, cx) {
-            Some(Shortcut::AudioOnly) if audio.restore => {
+        let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
+            return;
+        };
+        match shortcut {
+            Shortcut::AudioOnly if audio.restore => {
                 cx.stop_propagation();
                 if !event.is_held {
                     self.restore_audio_video(window, cx);
                 }
             }
-            Some(key @ (Shortcut::RateDown | Shortcut::RateUp | Shortcut::RateNormal)) => {
-                if let Some(Route::Detail { view, .. }) = self.playback_route() {
-                    cx.stop_propagation();
-                    view.update(cx, |view, cx| view.rate_shortcut(key, cx));
-                }
-            }
-            Some(Shortcut::Stats) => {
+            Shortcut::Stats => {
                 cx.stop_propagation();
                 if !event.is_held {
-                    self.audio_panel =
-                        (self.audio_panel != Some(AudioPanel::Stats)).then_some(AudioPanel::Stats);
+                    if self.audio_menu.active() == Some(AudioPanel::Stats) {
+                        self.audio_menu.close();
+                    } else {
+                        self.audio_menu.open(AudioPanel::Stats);
+                    }
                     cx.notify();
                 }
             }
+            Shortcut::RateDown | Shortcut::RateUp | Shortcut::RateNormal => {
+                if let Some(Route::Detail { view, .. }) = self.playback_route() {
+                    cx.stop_propagation();
+                    view.update(cx, |view, cx| view.rate_shortcut(shortcut, cx));
+                }
+            }
+            Shortcut::Repeat => {
+                if let Some(Route::Detail { view, .. }) = self.playback_route() {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        view.update(cx, |view, cx| view.toggle_repeat(cx));
+                    }
+                }
+            }
+            Shortcut::PlayPause
+            | Shortcut::Mute
+            | Shortcut::VolumeUp
+            | Shortcut::VolumeDown
+            | Shortcut::SeekBackward
+            | Shortcut::SeekForward
+            | Shortcut::PreviousEpisode
+            | Shortcut::NextEpisode
+                if !self.history.current().is_playback()
+                    || self.audio_focus.contains_focused(window, cx)
+                    || matches!(shortcut, Shortcut::PreviousEpisode | Shortcut::NextEpisode) =>
+            {
+                if matches!(shortcut, Shortcut::SeekBackward | Shortcut::SeekForward)
+                    && audio.timeline.is_none()
+                {
+                    return;
+                }
+                if !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "up" | "down" | "left" | "right")
+                    && (self.grid_focused(window, cx)
+                        || !player::input::player_shortcuts_allowed(&contexts))
+                {
+                    return;
+                }
+                let handled = match self.playback_route() {
+                    Some(Route::Detail { view, .. }) => {
+                        view.update(cx, |view, cx| view.handle_playback_key(shortcut, event, window, cx))
+                    }
+                    Some(Route::Live { view, .. }) => {
+                        view.update(cx, |view, cx| view.handle_playback_key(shortcut, event, window, cx))
+                    }
+                    _ => false,
+                };
+                if handled {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }
             _ => {}
+        }
+    }
+
+    pub(crate) fn background_audio_key_up(
+        &mut self,
+        event: &gpui_kit::KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handled = match self.playback_route() {
+            Some(Route::Detail { view, .. }) => {
+                view.update(cx, |view, cx| view.on_key_up(event, window, cx))
+            }
+            Some(Route::Live { view, .. }) => view.update(cx, |view, _| view.on_key_up(event)),
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
         }
     }
 

@@ -229,7 +229,8 @@ struct MainView {
     swipe_cue: Entity<SwipeCue>,
     scale_feedback: Entity<ui::feedback::Feedback>,
     background_playback: Option<BackgroundPlayback>,
-    audio_panel: Option<background_playback::AudioPanel>,
+    audio_focus: FocusHandle,
+    audio_menu: ui::player::menu::ControlMenu<background_playback::AudioPanel>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
     live_preview: Option<live_browse::LivePreview>,
@@ -496,7 +497,8 @@ impl MainView {
             swipe_cue: cx.new(|_| SwipeCue::default()),
             scale_feedback: cx.new(|_| ui::feedback::Feedback::default()),
             background_playback: None,
-            audio_panel: None,
+            audio_focus: cx.focus_handle().tab_stop(true),
+            audio_menu: Default::default(),
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
             live_preview: None,
@@ -1274,7 +1276,7 @@ impl MainView {
                 }
             }
             let audio = live.read(cx).background_audio();
-            if audio != last_audio || audio.is_some() && owner.audio_panel.is_some() {
+            if audio != last_audio || audio.is_some() && owner.audio_menu.active().is_some() {
                 last_audio = audio;
                 cx.notify();
             }
@@ -1509,7 +1511,7 @@ impl MainView {
                 cx.notify();
             }
             let audio = detail.read(cx).background_audio();
-            if audio != last_audio || audio.is_some() && owner.audio_panel.is_some() {
+            if audio != last_audio || audio.is_some() && owner.audio_menu.active().is_some() {
                 last_audio = audio;
                 cx.notify();
             }
@@ -2217,18 +2219,19 @@ impl Render for MainView {
         if bottom_navigation {
             height = (height - navigation::chrome::BOTTOM_HEIGHT * scale).max(1.);
         }
-        let audio = self
-            .playback_route()
-            .and_then(|route| BackgroundPlayback::read_audio(route, cx));
-        if self.audio_panel == Some(background_playback::AudioPanel::Badge)
-            && self.timer.read(cx).remaining_label().is_none()
-        {
-            self.audio_panel = None;
-        }
-        if audio.is_some() {
+        let audio = self.background_audio(cx);
+        if let Some(audio) = &audio {
+            use background_playback::AudioPanel;
+            if (self.audio_menu.active() == Some(AudioPanel::Badge)
+                && self.timer.read(cx).remaining_label().is_none())
+                || (self.audio_menu.active() == Some(AudioPanel::Episodes)
+                    && audio.episode_label.is_none())
+            {
+                self.audio_menu.close();
+            }
             height = (height - background_playback::AUDIO_HEIGHT).max(1.);
         } else {
-            self.audio_panel = None;
+            self.audio_menu.close();
         }
         let mini_player = self.mini_player([width, height], window, cx);
         let preview = self
@@ -2304,11 +2307,6 @@ impl Render for MainView {
                 detail.update(cx, |detail, cx| {
                     detail.set_layout(width, height, title_placement, palette, &self.settings, cx)
                 });
-                if self.audio_panel == Some(background_playback::AudioPanel::Episodes)
-                    && detail.read(cx).episode_sidebar_visible(cx)
-                {
-                    self.audio_panel = None;
-                }
                 detail.into_any_element()
             }
             Route::Live { view, .. } => {
@@ -2385,7 +2383,8 @@ impl Render for MainView {
                 || !self.settings.hide_bottom_on_scroll
                 || self.bottom_navigation_focus.contains_focused(window, cx)))
         .then(|| self.bottom_navigation_bar(active, palette, cx));
-        let sidebar_bar = sidebar.map(|layout| self.sidebar_bar(active, layout, palette, cx));
+        let sidebar_bar =
+            sidebar.map(|layout| self.sidebar_bar(active, layout, audio.is_some(), palette, cx));
         let toolbar = playback_toolbar.or_else(|| {
             (!player_fullscreen)
                 .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx).0)
@@ -2489,7 +2488,7 @@ impl Render for MainView {
                 .text_base()
                 .font_family(cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned())
                 .line_height(px(22. * self.settings.scale()))
-                .key_context(self.shortcut_context())
+                .key_context(self.shortcut_context(audio.as_ref().is_some_and(|a| a.episodes.is_some())))
                 .track_focus(&self.focus)
                 .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
                     if let [path] = paths.paths() {
@@ -2522,6 +2521,9 @@ impl Render for MainView {
                     view.background_audio_key(event, window, cx);
                 }))
                 .capture_key_up(cx.listener(Self::guide_key_up))
+                .when(audio.is_some(), |workspace| {
+                    workspace.capture_key_up(cx.listener(Self::background_audio_key_up))
+                })
                 .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, window, cx| {
                     view.guide_modifiers(event.modifiers, window, cx);
                     if event.modifiers.modified() {

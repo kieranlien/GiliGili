@@ -3,17 +3,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{Div, div, prelude::*, px, rgb};
+use gpui_kit::{
+    App, ClickEvent, Div, Window,
+    component::{Disableable, Icon, Sizable, Size, button::ButtonVariants},
+    div,
+    prelude::*,
+    px, rgb,
+};
 use media_core::playback::{
-    AudioStreamInfo, DynamicRange, EnhancementState, HardwareDecoder, PlaybackInfo, PlaybackStats,
+    AudioStreamInfo, DynamicRange, EnhancementState, HardwareDecoder, Mode, PlaybackInfo, PlaybackStats,
     Status, VideoColor,
 };
 
 use crate::ui::{Palette, quality::enhancement_status, tabular_numbers};
 
-pub const WIDTH: f32 = 360.;
+pub const WIDTH: f32 = 306.;
+pub const AUDIO_TITLE: &str = "音频统计信息";
 const KEY_WIDTH: f32 = 84.;
 const UNKNOWN: &str = "未报告";
+
+pub fn title(audio_only: bool) -> &'static str {
+    if audio_only {
+        AUDIO_TITLE
+    } else {
+        "视频统计信息"
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct ViewRates {
@@ -54,14 +69,96 @@ impl PaintRate {
     }
 }
 
-pub fn body(
-    status: Option<&Status>,
-    media_id: Option<String>,
-    rates: ViewRates,
-    palette: Palette,
-) -> Div {
+pub struct Panel<'a> {
+    pub status: Option<&'a Status>,
+    pub media_id: Option<String>,
+    pub mode: Mode,
+    pub rates: ViewRates,
+}
+
+impl Panel<'_> {
+    pub fn render(
+        self,
+        palette: Palette,
+        back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        reload: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Div {
+        let audio = self.mode.audio_only();
+        let groups = report(self.status, self.media_id, self.rates, audio);
+        let copy = groups
+            .as_ref()
+            .and_then(|groups| copy_text(self.status?, groups, audio));
+        let disabled = copy.is_none();
+        let action = |id, label, icon, tooltip| {
+            super::text_button(id, label, cx)
+                .small()
+                .h(px(26.))
+                .px_1()
+                .icon(Icon::empty().path(format!("iconoir/{icon}.svg")))
+                .tooltip(tooltip)
+        };
+        let (title, back_tip) = if audio {
+            (AUDIO_TITLE, "返回播放设置")
+        } else {
+            ("统计信息", "返回本场播放工具")
+        };
+        let reload_tip = match self.mode {
+            Mode::Video => "重新加载视频",
+            Mode::Audio => "重新加载音频",
+            Mode::Live { .. } => "重新连接直播",
+        };
+        div()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_1()
+                    .pb_1()
+                    .child(
+                        action("tools-back", title, "arrow-left", back_tip)
+                            .with_size(Size::Size(px(26.)))
+                            .on_click(back),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(crate::ui::feedback::copy_button(
+                                "copy-playback-info",
+                                "复制",
+                                copy.unwrap_or_default(),
+                                move |button| {
+                                    button
+                                        .ghost()
+                                        .small()
+                                        .h(px(26.))
+                                        .px_1()
+                                        .icon(Icon::empty().path("iconoir/copy.svg"))
+                                        .tooltip("复制完整播放统计")
+                                        .disabled(disabled)
+                                },
+                            ))
+                            .child(
+                                action("reload-playback", "重载", "refresh", reload_tip)
+                                    .on_click(reload),
+                            ),
+                    ),
+            )
+            .child(render_groups(self.status, groups, palette))
+    }
+}
+
+type Groups = [Vec<Row>; 3];
+
+pub fn body(status: Option<&Status>, rates: ViewRates, palette: Palette) -> Div {
+    render_groups(status, report(status, None, rates, false), palette)
+}
+
+fn render_groups(status: Option<&Status>, groups: Option<Groups>, palette: Palette) -> Div {
     let body = div().text_size(px(12.)).line_height(px(18.));
-    match report(status, media_id, rates) {
+    match groups {
         Some(groups) => {
             body.children(groups.into_iter().filter(|group| !group.is_empty()).map(|group| {
                 div()
@@ -84,25 +181,26 @@ pub fn body(
 }
 
 pub fn changed(previous: &Status, current: &Status) -> bool {
-    report(Some(previous), None, ViewRates::default())
-        != report(Some(current), None, ViewRates::default())
+    report(Some(previous), None, ViewRates::default(), false)
+        != report(Some(current), None, ViewRates::default(), false)
 }
 
-pub fn copy_text(status: &Status, media_id: Option<String>, rates: ViewRates) -> Option<String> {
-    let groups = report(Some(status), media_id, rates)?;
+fn copy_text(status: &Status, groups: &Groups, audio_only: bool) -> Option<String> {
     let info = status.info.as_deref()?;
-    let mut text = String::from("视频统计信息\n");
-    for row in groups.into_iter().flatten() {
+    let mut text = String::from(title(audio_only));
+    text.push('\n');
+    for row in groups.iter().flatten() {
         let _ = write!(text, "\n{}  {}", row.key, row.value);
-        if let Some(drops) = row.drops {
+        if let Some(drops) = &row.drops {
             let _ = write!(text, " · {}", drops.label);
         }
     }
 
-    for (label, endpoint) in [("视频 CDN URL", &info.video_cdn), ("音频 CDN URL", &info.audio_cdn)] {
-        write_field(&mut text, label, endpoint.as_ref().map(|cdn| cdn.url.as_str()));
+    if !audio_only {
+        write_field(&mut text, "视频 CDN URL", info.video_cdn.as_ref().map(|cdn| cdn.url.as_str()));
     }
-    if let Some(video) = &info.video {
+    write_field(&mut text, "音频 CDN URL", info.audio_cdn.as_ref().map(|cdn| cdn.url.as_str()));
+    if !audio_only && let Some(video) = &info.video {
         write_field(&mut text, "视频编码标识", video.codec.as_deref());
         write_field(&mut text, "视频解码器", video.decoder.as_deref());
         write_field(&mut text, "硬解配置", video.hardware_decoder_mode.as_deref());
@@ -142,11 +240,17 @@ fn write_field(text: &mut String, label: &str, field: Option<&str>) {
     }
 }
 
-fn report(status: Option<&Status>, media_id: Option<String>, rates: ViewRates) -> Option<[Vec<Row>; 3]> {
+fn report(
+    status: Option<&Status>,
+    media_id: Option<String>,
+    rates: ViewRates,
+    audio_only: bool,
+) -> Option<Groups> {
     let status = status?;
     let info = status.info.as_deref()?;
     let stats = &status.stats;
-    let video = info.video.as_ref().map_or_else(Vec::new, |video| {
+    let stream = info.video.as_ref().filter(|_| !audio_only);
+    let video = stream.map_or_else(Vec::new, |video| {
         let mut rows = vec![
             Row::new(
                 "视频流",
@@ -266,7 +370,7 @@ fn report(status: Option<&Status>, media_id: Option<String>, rates: ViewRates) -
                     .map(|bps| format!("{:.0} kbps", bps as f64 / 1_000.)),
             ]),
         )];
-        if info.video.is_some() {
+        if stream.is_some() {
             rows.push(Row::new(
                 "音画偏移",
                 stats.av_offset_seconds.map_or_else(
@@ -278,7 +382,7 @@ fn report(status: Option<&Status>, media_id: Option<String>, rates: ViewRates) -
         rows
     });
     let mut source = vec![Row::new("实时缓冲", buffer_summary(stats))];
-    source.extend(cdn_rows(info));
+    source.extend(cdn_rows(info, audio_only));
     source.extend(media_id.map(|id| Row::new("媒体标识", id)));
     Some([video, audio, source])
 }
@@ -459,8 +563,8 @@ fn buffer_summary(stats: &PlaybackStats) -> String {
     ])
 }
 
-fn cdn_rows(info: &PlaybackInfo) -> Vec<Row> {
-    match (&info.video_cdn, &info.audio_cdn) {
+fn cdn_rows(info: &PlaybackInfo, audio_only: bool) -> Vec<Row> {
+    match (info.video_cdn.as_ref().filter(|_| !audio_only), info.audio_cdn.as_ref()) {
         (Some(video), Some(audio)) if video.host != audio.host => vec![
             Row::new("视频 CDN", video.host.clone()),
             Row::new("音频 CDN", audio.host.clone()),
@@ -489,6 +593,37 @@ mod tests {
 
     use super::*;
 
+    fn video_text(status: &Status, media_id: Option<String>, rates: ViewRates) -> Option<String> {
+        let groups = report(Some(status), media_id, rates, false)?;
+        copy_text(status, &groups, false)
+    }
+
+    #[test]
+    fn audio_statistics_exclude_video_even_during_a_track_switch() {
+        let status = Status {
+            info: Some(Arc::new(PlaybackInfo {
+                video: Some(VideoStreamInfo::default()),
+                audio: Some(AudioStreamInfo { sample_rate: Some(48_000), ..Default::default() }),
+                video_cdn: Some(CdnEndpoint {
+                    host: "v.example".into(),
+                    url: "https://v.example/video".into(),
+                }),
+                audio_cdn: Some(CdnEndpoint {
+                    host: "a.example".into(),
+                    url: "https://a.example/audio".into(),
+                }),
+            })),
+            ..Default::default()
+        };
+        let groups = report(Some(&status), Some("CID 1".into()), ViewRates::default(), true).unwrap();
+        let text = copy_text(&status, &groups, true).unwrap();
+        assert!(text.starts_with("音频统计信息\n"));
+        assert!(text.contains("音频流  48 kHz"));
+        assert!(text.contains("媒体标识  CID 1"));
+        assert!(text.contains("音频 CDN URL  https://a.example/audio"));
+        assert!(!text.contains("视频") && !text.contains("音画偏移") && !text.contains("v.example"));
+    }
+
     #[test]
     fn video_delivery_and_overlay_paints_have_independent_rates() {
         let mut overlay = PaintRate::default();
@@ -514,7 +649,7 @@ mod tests {
             ui: Some(3.),
             danmaku: overlay.fps(),
         };
-        let text = copy_text(&status, None, rates).unwrap_or_default();
+        let text = video_text(&status, None, rates).unwrap_or_default();
         assert!(text.contains("24.0 / 23.976 fps"));
         assert!(text.contains("120.00 Hz"));
         assert!(text.contains("界面 3.0 · 弹幕 120.0 fps"));
@@ -536,7 +671,7 @@ mod tests {
             p50: Duration::from_millis(16),
             p95: Duration::from_millis(18),
         });
-        let direct = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
+        let direct = video_text(&status, None, ViewRates::default()).unwrap_or_default();
         assert!(direct.contains("交付间隔  P95 18.00 ms · 预算 16.67 ms"));
         assert!(!direct.contains("渲染调用"));
         status.stats.render_call = Some(FrameTimings {
@@ -545,7 +680,7 @@ mod tests {
             p95: Duration::from_millis(7),
         });
         status.speed = 0.;
-        let copied = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
+        let copied = video_text(&status, None, ViewRates::default()).unwrap_or_default();
         assert!(!copied.contains("预算"));
         assert!(copied.contains("渲染调用  中位 1.50 · P95 7.00 ms"));
         assert!(copied.contains("60 次 libmpv 调用，不含交付调度"));
@@ -561,7 +696,8 @@ mod tests {
             })),
             ..Default::default()
         };
-        let copied = |status: &Status| copy_text(status, None, ViewRates::default()).unwrap_or_default();
+        let copied =
+            |status: &Status| video_text(status, None, ViewRates::default()).unwrap_or_default();
         assert!(copied(&status).contains("\n画面增强  原画\n"));
         status.super_resolution = Enhancement {
             requested: SuperResolution::Automatic,
@@ -621,16 +757,16 @@ mod tests {
             info: Some(Arc::new(info.clone())),
             ..Status::default()
         };
-        let copied = copy_text(&status, Some("BV1xx411c7mD · CID 1".to_owned()), ViewRates::default())
+        let copied = video_text(&status, Some("BV1xx411c7mD · CID 1".to_owned()), ViewRates::default())
             .unwrap_or_default();
         assert!(copied.contains("\nCDN  media.example\n"));
         assert!(copied.contains("\n视频 CDN URL  https://media.example/video.m4s"));
         assert!(copied.contains("\n音频 CDN URL  https://media.example/audio.m4s"));
         assert!(copied.contains("\n媒体标识  BV1xx411c7mD · CID 1"));
-        assert_eq!(cdn_rows(&info).len(), 1);
+        assert_eq!(cdn_rows(&info, false).len(), 1);
 
         info.audio_cdn = Some(endpoint("audio.example", "https://audio.example/audio.m4s"));
-        let keys: Vec<_> = cdn_rows(&info).into_iter().map(|row| row.key).collect();
+        let keys: Vec<_> = cdn_rows(&info, false).into_iter().map(|row| row.key).collect();
         assert_eq!(keys, ["视频 CDN", "音频 CDN"]);
     }
 
@@ -665,7 +801,7 @@ mod tests {
             },
             ..Status::default()
         };
-        let initial = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
+        let initial = video_text(&status, None, ViewRates::default()).unwrap_or_default();
         assert!(initial.contains("交付 / 片源  59.9 / 60 fps · 丢帧 0"));
         assert!(initial.contains("mpv 解码丢帧  0"));
         assert!(initial.contains("mpv 输出丢帧  0"));
@@ -684,7 +820,7 @@ mod tests {
         };
         status.stats.av_offset_seconds = Some(0.0012);
         status.stats.buffer_seconds = Some(4.5);
-        let next = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
+        let next = video_text(&status, None, ViewRates::default()).unwrap_or_default();
         assert!(next.contains("性能降级  番剧 · 质量 → 番剧 · 性能"));
         assert!(next.contains("画面增强  番剧 · 性能 · Anime4K ×2 S + CfL"));
         assert!(next.contains("音画偏移  +1.2 ms"));

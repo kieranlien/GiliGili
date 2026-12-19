@@ -1,8 +1,7 @@
 use gpui_kit::{
-    AnyElement, Context, Div, Window,
+    AnyElement, App, ClickEvent, Context, Div, Window,
     component::{
-        Disableable, Icon, Selectable, Sizable, Size,
-        button::ButtonVariants,
+        Disableable, Icon, Selectable,
         menu::{ContextMenuExt, PopupMenuItem},
     },
     div,
@@ -10,7 +9,7 @@ use gpui_kit::{
     px, rgb,
 };
 use media_core::{
-    playback::{SEEK_SECONDS, Status},
+    playback::{Mode, SEEK_SECONDS, Status},
     playlist::EndBehavior,
 };
 
@@ -18,10 +17,7 @@ use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
 use ui_core::services::CurrentSettings;
 use ui_core::shortcuts::Shortcut;
-use ui_kit::ui::{
-    self,
-    player::{self, statistics},
-};
+use ui_kit::ui::{self, player::statistics};
 
 use super::super::{FullscreenMode, Load, Playback, seek};
 use super::{ControlLayout, ControlPanel, DetailView};
@@ -70,7 +66,7 @@ impl DetailView {
             .separator()
             .item(row("顺时针旋转 90°", "rotate-cw", video, |view, _, cx| view.rotate_clockwise(cx)))
             .item(row("单集循环", "repeat", active, |view, _, cx| view.toggle_repeat(cx)).checked(repeat))
-            .item(row("视频统计信息", "chart-pie", active, |view, window, cx| {
+            .item(row(statistics::title(!video), "chart-pie", active, |view, window, cx| {
                 view.open_control_panel(ControlPanel::Info, window, cx);
             }));
             if can_in_app {
@@ -108,7 +104,15 @@ impl DetailView {
             Some(ControlPanel::Timer) => tools(300., Some(div().child(self.timer.clone()))),
             Some(ControlPanel::Queue) => tools(295., Some(self.queue_options(cx))),
             Some(ControlPanel::Translation) => tools(295., Some(self.translation_options(cx))),
-            Some(ControlPanel::Info) => tools(statistics::WIDTH, Some(self.info_panel(cx))),
+            Some(ControlPanel::Info) => tools(
+                statistics::WIDTH,
+                Some(self.statistics(
+                    cx.listener(|view, _, window, cx| {
+                        view.open_control_panel(ControlPanel::Tools, window, cx)
+                    }),
+                    cx,
+                )),
+            ),
             Some(ControlPanel::Seek) => tools(280., Some(self.seek_editor(cx))),
             Some(ControlPanel::Segments) => tools(540., self.segment_panel(cx)),
             Some(ControlPanel::DanmakuOptions) => {
@@ -156,76 +160,38 @@ impl DetailView {
         self.control_popover("player-controls-menu", trigger, gear, width.min(panel_width), content, cx)
     }
 
-    fn info_panel(&self, cx: &Context<Self>) -> Div {
-        let palette = self.palette.player();
-        let status = self.statistics_status();
-        let rates = self.frame.read(cx).rates(self.danmaku.fps(cx));
-        let copy =
-            status.and_then(|status| statistics::copy_text(status, self.statistics_media_id(), rates));
-        let action = |id, label, icon, tooltip| {
-            player::text_button(id, label, cx)
-                .small()
-                .h(px(26.))
-                .px_1()
-                .icon(Icon::empty().path(format!("iconoir/{icon}.svg")))
-                .tooltip(tooltip)
-        };
-        div()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_1()
-                    .pb_1()
-                    .child(
-                        action("tools-back", "统计信息", "arrow-left", "返回本场播放工具")
-                            .with_size(Size::Size(px(26.)))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_control_panel(ControlPanel::Tools, window, cx)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(ui_kit::ui::feedback::copy_button(
-                                "copy-playback-info",
-                                "复制",
-                                copy.clone().unwrap_or_default(),
-                                move |button| {
-                                    button
-                                        .ghost()
-                                        .small()
-                                        .h(px(26.))
-                                        .px_1()
-                                        .icon(Icon::empty().path("iconoir/copy.svg"))
-                                        .tooltip("复制完整播放统计")
-                                        .disabled(copy.is_none())
-                                },
-                            ))
-                            .child(action("reload-video", "重载", "refresh", "重新加载视频").on_click(
-                                cx.listener(|view, _, window, cx| view.reload_video(window, cx)),
-                            )),
-                    ),
-            )
-            .child(statistics::body(status, self.statistics_media_id(), rates, palette))
-    }
-
-    pub fn audio_statistics(&self) -> Div {
-        statistics::body(
-            self.statistics_status(),
-            self.statistics_media_id(),
-            Default::default(),
-            self.palette.player(),
-        )
-    }
-
-    fn statistics_status(&self) -> Option<&Status> {
-        match &self.playback {
-            Playback::Active { status, .. } => Some(status),
-            _ => None,
+    pub fn statistics(
+        &self,
+        back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        statistics::Panel {
+            status: match &self.playback {
+                Playback::Active { status, .. } => Some(status),
+                _ => None,
+            },
+            media_id: self.statistics_media_id(),
+            mode: Mode::vod(self.media.audio_only),
+            rates: if self.media.audio_only {
+                Default::default()
+            } else {
+                self.frame.read(cx).rates(self.danmaku.fps(cx))
+            },
         }
+        .render(
+            self.palette.player(),
+            back,
+            cx.listener(|view, _, window, cx| {
+                if view.media.audio_only
+                    && let Some(start) = view.selection_start()
+                {
+                    view.restart_at(start, None, window, cx);
+                } else {
+                    view.reload_video(window, cx);
+                }
+            }),
+            cx,
+        )
     }
 
     fn statistics_media_id(&self) -> Option<String> {
@@ -340,7 +306,7 @@ impl DetailView {
                 ))
             })
             .child(row(
-                button("playback-information", "视频统计信息")
+                button("playback-information", statistics::title(!video))
                     .disabled(status.is_none())
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.open_control_panel(ControlPanel::Info, window, cx)

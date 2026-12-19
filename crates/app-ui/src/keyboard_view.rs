@@ -25,12 +25,18 @@ use crate::{
 };
 
 impl MainView {
-    pub(crate) fn shortcut_context(&self) -> &'static str {
+    pub(crate) fn shortcut_context(&self, episodes: bool) -> gpui_kit::KeyContext {
+        let mut context = gpui_kit::KeyContext::default();
+        context.add("Global");
         match self.history.current() {
-            Route::List(Page::Settings(_), _) => "Global Settings",
-            Route::Detail { .. } | Route::Live { .. } => "Global PlayerPage",
-            _ => "Global",
+            Route::List(Page::Settings(_), _) => context.add("Settings"),
+            Route::Detail { .. } | Route::Live { .. } => context.add("PlayerPage"),
+            _ => {}
         }
+        if episodes {
+            context.add("EpisodeNavigation");
+        }
+        context
     }
 
     pub(crate) fn keyboard_grid_route(&self) -> bool {
@@ -184,6 +190,11 @@ impl MainView {
     }
 
     pub(crate) fn player_shortcut_available(&self, action: Shortcut, window: &Window, cx: &App) -> bool {
+        if matches!(action, Shortcut::PreviousEpisode | Shortcut::NextEpisode)
+            && shortcuts::has_context(window, "EpisodeNavigation")
+        {
+            return true;
+        }
         match self.history.current() {
             Route::Detail { view, .. } => view.read(cx).shortcut_available(action, window, cx),
             Route::Live { view, .. } => view.read(cx).shortcut_available(action, window, cx),
@@ -191,7 +202,17 @@ impl MainView {
         }
     }
 
-    pub(crate) fn application_shortcut_available(&self, action: Shortcut, cx: &Context<Self>) -> bool {
+    pub(crate) fn application_shortcut_available(
+        &self,
+        action: Shortcut,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        if self.settings.shortcuts.history_yields_to_episodes(action)
+            && shortcuts::has_context(window, "EpisodeNavigation")
+        {
+            return false;
+        }
         if let Some(position) = action.primary_position() {
             return position.destination(&self.settings.navigation).is_some();
         }
@@ -303,7 +324,7 @@ impl MainView {
         add_group(
             "应用与导航",
             application_shortcuts()
-                .filter(|(action, _, _)| self.application_shortcut_available(*action, cx))
+                .filter(|(action, _, _)| self.application_shortcut_available(*action, window, cx))
                 .map(configured)
                 .collect(),
         );

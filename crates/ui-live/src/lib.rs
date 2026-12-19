@@ -584,9 +584,16 @@ impl LiveView {
             rate: None,
             volume: self.player_volume().level,
             timeline: None,
-            next: false,
+            episodes: None,
             restore: true,
             title: self.title(),
+            subtitle: self
+                .anchor
+                .as_ref()
+                .and_then(|anchor| anchor.profile.as_ref())
+                .map(|profile| profile.name.trim())
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             status,
             toggle: self.mini_player_toggle(),
         })

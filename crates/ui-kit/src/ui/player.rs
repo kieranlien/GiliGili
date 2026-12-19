@@ -28,12 +28,14 @@ use gpui_kit::{
     component::{
         ActiveTheme, Icon, Selectable, Sizable, Size,
         button::{Button, ButtonCustomVariant, ButtonVariants},
+        kbd::Kbd,
     },
     div, point,
     prelude::*,
     px, rgb, rgba, white,
 };
 use media_core::playback::Phase;
+use ui_core::{services::CurrentSettings, shortcuts::Shortcut};
 
 use super::{Palette, theme::player as color};
 
@@ -46,15 +48,25 @@ pub struct MiniPlayerContent {
     pub playback: Option<MiniPlayerToggle>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AudioTimeline {
+    pub elapsed: u64,
+    pub total: u64,
+    pub buffered: Option<u64>,
+    pub step: i32,
+    pub seekable: bool,
+}
+
 #[derive(PartialEq, Eq)]
 pub struct BackgroundAudio {
     pub episode_label: Option<&'static str>,
     pub rate: Option<u16>,
     pub volume: u16,
-    pub timeline: Option<(u64, u64, i32)>,
-    pub next: bool,
+    pub timeline: Option<AudioTimeline>,
+    pub episodes: Option<app_core::system_media::EpisodeNeighbors>,
     pub restore: bool,
     pub title: String,
+    pub subtitle: Option<String>,
     pub status: &'static str,
     pub toggle: Option<MiniPlayerToggle>,
 }
@@ -88,6 +100,7 @@ pub mod vod {
     pub const WATCHED_TOP: f32 = WAVE_BOTTOM - WATCHED_HEIGHT;
     pub const RAIL_TOP: f32 = WAVE_BOTTOM + 2.;
     pub const RAIL_HEIGHT: f32 = 4.;
+    pub const BUFFER_OPACITY: f32 = 0.25;
     pub const TIMELINE_HEIGHT: f32 = RAIL_TOP + RAIL_HEIGHT + 8.;
 
     pub fn cached_control<T: 'static, E: IntoElement>(
@@ -350,6 +363,14 @@ pub fn menu_row(button: Button, icon: &'static str) -> Button {
         .justify_start()
         .icon(Icon::empty().path(format!("iconoir/{icon}.svg")).size(px(16.)))
         .child(div().flex_1())
+}
+
+pub fn menu_shortcut(shortcut: Shortcut, cx: &App) -> Option<Kbd> {
+    cx.global::<CurrentSettings>()
+        .0
+        .shortcuts
+        .label(shortcut, cx.platform_info().os)
+        .map(Kbd::label)
 }
 
 pub fn menu_choice(id: impl Into<ElementId>, selected: bool, palette: Palette, content: Div) -> Button {

@@ -1,5 +1,7 @@
 use ui_core::playback::{FrameOutput, PlaybackSurface};
-use ui_kit::ui::player::{BackgroundAudio, MiniPlayerContent, MiniPlayerToggle, frame::render_frame};
+use ui_kit::ui::player::{
+    AudioTimeline, BackgroundAudio, MiniPlayerContent, MiniPlayerToggle, frame::render_frame,
+};
 
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{
@@ -105,6 +107,10 @@ impl DetailView {
         self.seek(-self.settings.seek_seconds, cx);
     }
 
+    pub fn previous_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_episode(super::input::Direction::Backward, window, cx);
+    }
+
     pub fn next_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.step_episode(super::input::Direction::Forward, window, cx);
     }
@@ -130,21 +136,31 @@ impl DetailView {
 
     pub fn background_audio(&self) -> Option<BackgroundAudio> {
         let status = self.audio_status()?;
+        let (title, subtitle) = self.audio_titles();
         Some(BackgroundAudio {
             episode_label: self.audio_episode_label(),
-            rate: Some(self.video_options().rate),
+            rate: Some(if self.speed_hold.applied() {
+                self.hold_rate()
+            } else {
+                self.video_options().rate
+            }),
             volume: self.player_volume().level,
             timeline: match &self.playback {
-                Playback::Active { status, .. } if status.duration > 0. => Some((
-                    status.position as u64,
-                    status.duration.ceil() as u64,
-                    self.settings.seek_seconds,
-                )),
+                Playback::Active { status, progress, .. } if status.duration > 0. => {
+                    Some(AudioTimeline {
+                        elapsed: progress.position(status.position) as u64,
+                        total: status.duration.ceil() as u64,
+                        buffered: super::audio::buffered_until(status),
+                        step: self.settings.seek_seconds,
+                        seekable: super::seek::can_seek(status),
+                    })
+                }
                 _ => None,
             },
-            next: self.media_episode_neighbors().is_some_and(|n| n.next),
+            episodes: self.media_episode_neighbors(),
             restore: self.can_toggle_audio(),
-            title: self.playback_title(),
+            title,
+            subtitle,
             status,
             toggle: self.mini_player_toggle(),
         })

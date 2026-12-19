@@ -638,14 +638,14 @@ impl Palette {
         }
     }
 
-    fn mica(self, fill: Rgba, angle: f32) -> Background {
+    fn mica(self, fill: Rgba, angle: f32, highlight_scale: f32) -> Background {
         let strength = 1. / fill.a.sqrt().max(0.5);
         let (light, shade) = if self.is_dark() {
             (0.085, 0.09)
         } else {
             (0.38, 0.045)
         };
-        let highlight = fill.blend(rgb(0xffffff).opacity(light * strength));
+        let highlight = fill.blend(rgb(0xffffff).opacity(light * strength * highlight_scale));
         let shadow = fill
             .blend(rgb(self.accent).opacity(0.035 * strength))
             .blend(rgb(0).opacity(shade * strength));
@@ -659,11 +659,23 @@ impl Palette {
                 Axis::Horizontal => 90.,
                 Axis::Vertical => 180.,
             },
+            1.,
         )
     }
 
+    pub fn audio_material(self) -> Background {
+        let fill = self.navigation_fill();
+        let strength = 1. / fill.a.sqrt().max(0.5);
+        let shade = if self.is_dark() { 0.09 } else { 0.045 };
+        let start = fill
+            .blend(rgb(self.accent).opacity(0.035 * strength))
+            .blend(rgb(0).opacity(shade * strength));
+        let end = start.blend(rgb(0).opacity(shade * strength));
+        linear_gradient(90., linear_color_stop(start, 0.), linear_color_stop(end, 1.))
+    }
+
     pub fn card_material(self, fill: Rgba) -> Background {
-        self.mica(fill, 155.)
+        self.mica(fill, 155., 1.)
     }
 
     pub fn card_edge(self, fill: Rgba) -> Rgba {

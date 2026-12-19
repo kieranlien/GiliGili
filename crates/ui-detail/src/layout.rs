@@ -734,26 +734,27 @@ impl DetailView {
     fn player_pane(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         use ui_kit::ui::player::input::{FullscreenTab, HIDDEN_CONTROLS, focus_revealed_controls};
 
+        let hidden = self.focus.is_focused(window)
+            && !self.controls_shown(window)
+            && !self.controls_locked(window)
+            && !self.player_window.shows_placeholder();
+        let mut context = gpui_kit::KeyContext::default();
+        context.add("PlayerControls");
+        if !self.player_window.in_pip() && self.media_episode_neighbors().is_some() {
+            context.add("EpisodeNavigation");
+        }
+        if hidden {
+            context.add(HIDDEN_CONTROLS);
+        }
         div()
             .id("player-controls-pane")
-            .key_context("PlayerControls")
+            .key_context(context)
             .when(!self.player_window.in_pip(), |pane| pane.track_focus(&self.focus))
-            .when(
-                self.focus.is_focused(window)
-                    && !self.controls_shown(window)
-                    && !self.controls_locked(window)
-                    && !self.player_window.shows_placeholder(),
-                |pane| {
-                    let mut context = gpui_kit::KeyContext::default();
-                    context.add("PlayerControls");
-                    context.add(HIDDEN_CONTROLS);
-                    pane.key_context(context).on_action(cx.listener(
-                        |view, action: &FullscreenTab, window, cx| {
-                            view.show_controls(window, cx);
-                            focus_revealed_controls(action.0, window, cx);
-                        },
-                    ))
-                },
-            )
+            .when(hidden, |pane| {
+                pane.on_action(cx.listener(|view, action: &FullscreenTab, window, cx| {
+                    view.show_controls(window, cx);
+                    focus_revealed_controls(action.0, window, cx);
+                }))
+            })
     }
 }

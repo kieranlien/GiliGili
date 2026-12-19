@@ -5,7 +5,6 @@ use gpui_kit::{
     component::{
         Disableable, Icon, Selectable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        kbd::Kbd,
         popover::Popover,
     },
     div, linear_color_stop, linear_gradient, point,
@@ -174,7 +173,10 @@ impl MenuPanel for ControlPanel {
 
 impl ControlPanel {
     fn opens_on_hover(self) -> bool {
-        matches!(self, Self::Quality | Self::Speed | Self::Subtitles | Self::Tools)
+        matches!(
+            self,
+            Self::Quality | Self::Speed | Self::Subtitles | Self::Tools | Self::Volume
+        )
     }
 }
 
@@ -326,10 +328,6 @@ impl DetailView {
         let (tab, _) = self.player_sidebar_episode_tab()?;
         let height = (f32::from(window.viewport_size().height) - 112.).clamp(100., 320.);
         Some(self.episode_picker_body(tab, height, window, cx))
-    }
-
-    pub fn episode_sidebar_visible(&self, cx: &App) -> bool {
-        self.surface == super::PlaybackSurface::Page && self.has_sidebar_column(cx)
     }
 
     fn episode_picker(
@@ -752,7 +750,9 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_player_fullscreen(window) || self.keyboard_picker.is_some() {
+        if (panel != ControlPanel::Volume && !self.is_player_fullscreen(window))
+            || self.keyboard_picker.is_some()
+        {
             return;
         }
         let target = HoverTarget {
@@ -912,15 +912,23 @@ impl DetailView {
             })
     }
 
+    pub fn volume_controls(
+        &self,
+        menu: VolumeMenu,
+        trigger: impl FnOnce(&'static str, &'static str, String) -> Button,
+        cx: &Context<Self>,
+    ) -> (Button, Option<Div>) {
+        self.volume
+            .menu(self.media_prefs.volume, menu, trigger, Self::on_volume_action, cx)
+    }
+
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
-        let (trigger, content) = self.volume.menu(
-            self.media_prefs.volume,
+        let (trigger, content) = self.volume_controls(
             VolumeMenu {
                 open: self.control_menu.active() == Some(ControlPanel::Volume),
                 palette: self.palette.player(),
             },
             |id, icon, label| self.control_icon(id, icon, label, Some(Shortcut::Mute), cx),
-            Self::on_volume_action,
             cx,
         );
         self.control_popover(
@@ -940,10 +948,7 @@ impl DetailView {
         shortcut: Option<Shortcut>,
         cx: &Context<Self>,
     ) -> Button {
-        player::menu_row(button, icon).when_some(
-            shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)),
-            |button, key| button.child(Kbd::label(key)),
-        )
+        player::menu_row(button, icon).children(shortcut.and_then(|key| player::menu_shortcut(key, cx)))
     }
 }
 

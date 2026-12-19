@@ -146,7 +146,12 @@ impl VolumeControl {
         (level != previous || self.muted && delta.abs() >= 1.).then_some(level / limit)
     }
 
-    pub fn inline<T: 'static>(&self, volume: Volume, handle: VolumeHandler<T>, cx: &Context<T>) -> Div {
+    pub(crate) fn inline<T: 'static>(
+        &self,
+        volume: Volume,
+        handle: VolumeHandler<T>,
+        cx: &Context<T>,
+    ) -> Div {
         let level = self.effective(volume).level;
         let (icon, label) = if level == 0 {
             ("sound-off", "取消静音 (M)")
@@ -182,22 +187,25 @@ impl VolumeControl {
         cx: &Context<T>,
     ) -> (Button, Option<Div>) {
         self.slider.read(cx);
-        let volume = self.effective(volume);
-        let muted = volume.level == 0;
-        let label = format!("音量 {}%", volume.level);
-        let icon = if muted { "sound-off" } else { "sound-high" };
-        let trigger = trigger("player-volume-button", icon, label.clone());
+        let level = self.effective(volume).level;
+        let icon = if level == 0 { "sound-off" } else { "sound-high" };
+        let trigger = trigger("player-volume-button", icon, format!("音量 {level}%"))
+            .on_scroll(scroll_listener(handle, cx));
         if !menu.open {
             return (trigger, None);
         }
-        let trigger = trigger.on_scroll(scroll_listener(handle, cx));
+        let muted = level == 0;
         let content = div()
             .flex()
             .flex_col()
             .gap_2()
             .font_features(ui::tabular_numbers())
-            .child(label)
-            .child(Slider::new(&self.slider).horizontal().accessibility_label("音量"))
+            .child(format!("音量 {level}%"))
+            .child(
+                div()
+                    .px_3()
+                    .child(Slider::new(&self.slider).horizontal().accessibility_label("音量")),
+            )
             .child(
                 ui::chip("player-mute", if muted { "取消静音" } else { "静音" }, muted, menu.palette)
                     .on_click(cx.listener(move |view, _, window, cx| {
