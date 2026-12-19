@@ -150,8 +150,8 @@ impl Render for LiveView {
             shell.column_widths(self.width, Some(InlineSidebar::Live), self.chat_width);
         let viewport_height = (self.height - 2. * inset).max(1.);
         let stacked_height = viewport_height - STACKED_CHROME_SPACE;
-        let stage_height = if self.audio_only && !self.has_notice() {
-            player::AUDIO_HEIGHT
+        let stage_height = if self.audio_only {
+            0.
         } else {
             let limit = if sidebar.is_some() {
                 viewport_height - ROOM_INFORMATION_SPACE * scale
@@ -168,17 +168,19 @@ impl Render for LiveView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(ui::theme::PlayerTheme::scope(
-                player::frame(palette.player())
-                    .when(pip, |content| content.child(self.player_window.placeholder(cx)))
-                    .when(!pip, |content| {
-                        content
-                            .child(self.interactive_stage(available, false, window, cx))
-                            .child(self.control_overlay(available, window, cx))
-                    })
-                    .children(self.player_window.notice(palette.player())),
-                cx,
-            ))
+            .when(!self.audio_only, |main| {
+                main.child(ui::theme::PlayerTheme::scope(
+                    player::frame(palette.player())
+                        .when(pip, |content| content.child(self.player_window.placeholder(cx)))
+                        .when(!pip, |content| {
+                            content
+                                .child(self.interactive_stage(available, false, window, cx))
+                                .child(self.control_overlay(available, window, cx))
+                        })
+                        .children(self.player_window.notice(palette.player())),
+                    cx,
+                ))
+            })
             .child(self.room_information(player_width / scale, cx));
         let chat = self.keyboard_chat_region();
         let related = self.related_room_row(player_width, scale, cx);
@@ -368,25 +370,6 @@ impl LiveView {
         let active = self.active();
         let cover = self.info.as_ref().and_then(|info| info.cover.as_ref());
         let stage = player::stage(available[1], !expanded);
-        if self.audio_only
-            && let Some(active) = active
-        {
-            let label = match active.status.phase {
-                Phase::Loading => "正在加载直播音频…",
-                Phase::Buffering => "正在缓冲直播音频…",
-                _ if active.paused => "直播音频已暂停",
-                _ => "正在播放直播音频",
-            };
-            return stage.child(
-                player::audio_card(
-                    self.palette.player(),
-                    ui::cover(cover, ObjectFit::Cover),
-                    label,
-                    Some(self.title()),
-                )
-                .when(self.surface == PlaybackSurface::Page, |card| card.pb(px(CONTROLS_HEIGHT))),
-            );
-        }
         let waiting = match &self.state {
             State::Idle | State::Loading { retry: 0, .. } => Some("正在获取直播地址…"),
             State::Loading { .. } => Some("正在重新连接…"),
@@ -506,16 +489,7 @@ impl LiveView {
                         focus_after_pointer(event, &view.focus, window, cx);
                         view.load(window, cx);
                     }))
-            }))
-            .when(self.audio_only, |group| {
-                group.child(
-                    player::vod::text_button("live-return-video", "恢复画面", cx)
-                        .px_2()
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.set_audio_only(false, window, cx);
-                        })),
-                )
-            });
+            }));
         let trailing = player::control_group()
             .when(!self.audio_only, |group| {
                 group.children(self.stream_popover(available, palette, compact, cx))
@@ -777,6 +751,13 @@ impl LiveView {
                 tools
                     .child(
                         player::menu_row(Button::new("live-audio").label("仅播放音频"), "sound-high")
+                            .when_some(
+                                cx.global::<ui_core::services::CurrentSettings>()
+                                    .0
+                                    .shortcuts
+                                    .label(Shortcut::AudioOnly, cx.platform_info().os),
+                                |button, key| button.child(gpui_kit::component::kbd::Kbd::label(key)),
+                            )
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.set_audio_only(true, window, cx);
                             })),
@@ -1223,6 +1204,20 @@ impl LiveView {
                 self.message_error()
                     .map(|error| div().text_sm().text_color(rgb(palette.muted)).child(error.to_owned())),
             )
+    }
+
+    pub fn audio_statistics(&self, cx: &App) -> Div {
+        self.info_panel(self.palette.player(), cx)
+    }
+
+    pub fn audio_volume(&self, cx: &Context<Self>) -> Div {
+        self.volume.inline(self.prefs.volume, Self::on_volume_action, cx)
+    }
+
+    pub fn audio_lines(&self, cx: &Context<Self>) -> Option<Div> {
+        self.streams
+            .as_ref()
+            .map(|streams| self.line_panel(streams, self.palette.player(), cx))
     }
 
     fn info_panel(&self, palette: Palette, cx: &App) -> Div {

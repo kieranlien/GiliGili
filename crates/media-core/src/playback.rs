@@ -96,6 +96,7 @@ pub struct OutputGate(Arc<OutputGateState>);
 
 #[derive(Default)]
 struct OutputGateState {
+    levels: Mutex<Option<async_channel::Sender<f32>>>,
     muted: AtomicBool,
     video_hidden: AtomicBool,
     worker: OnceLock<Thread>,
@@ -107,6 +108,30 @@ impl OutputGate {
             && let Some(worker) = self.0.worker.get()
         {
             worker.unpark();
+        }
+    }
+
+    pub fn subscribe_levels(&self) -> async_channel::Receiver<f32> {
+        let (tx, rx) = async_channel::bounded(1);
+        *self.0.levels.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        if let Some(worker) = self.0.worker.get() {
+            worker.unpark();
+        }
+        rx
+    }
+
+    pub fn levels_requested(&self) -> bool {
+        self.0
+            .levels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|tx| !tx.is_closed())
+    }
+
+    pub fn publish_level(&self, level: f32) {
+        if let Some(tx) = self.0.levels.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            let _ = tx.try_send(level);
         }
     }
 
@@ -571,14 +596,16 @@ impl Buffer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Volume {
+    pub balance: bool,
     pub level: u16,
     pub limit: u16,
 }
 
 impl Default for Volume {
     fn default() -> Self {
-        Self { level: 100, limit: 100 }
+        Self { balance: true, level: 100, limit: 100 }
     }
 }
 

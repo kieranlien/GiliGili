@@ -56,6 +56,7 @@ impl StreamsPort for Api {
             return Err(RequestError::Unavailable("哔哩哔哩未返回所选的原声翻译。".into()));
         }
         let mut catalog = StreamCatalog {
+            volume: None,
             video: Vec::new(),
             audio: Vec::new(),
             translations: playback
@@ -376,6 +377,9 @@ fn video_format(format: WireQuality, ugc: bool, authenticated: bool) -> VideoFor
 }
 
 fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_quality: u32) {
+    if catalog.volume.is_none() {
+        catalog.volume = playback.volume.take();
+    }
     for segment in playback.pgc_segments() {
         if !catalog.pgc_segments.contains(&segment) {
             catalog.pgc_segments.push(segment);
@@ -574,7 +578,11 @@ impl LivePlayback {
             .into_iter()
             .map(|url| MediaCandidate { url, audio: None })
             .collect();
-        Ok(LiveStream::new(quality, qualities, Media { candidates, referer }))
+        Ok(LiveStream::new(
+            quality,
+            qualities,
+            Media { volume: None, candidates, referer },
+        ))
     }
 }
 
@@ -604,6 +612,7 @@ mod tests {
             }
         );
         let mut catalog = StreamCatalog {
+            volume: None,
             video: Vec::new(),
             audio: Vec::new(),
             translations: Vec::new(),
@@ -764,6 +773,7 @@ mod tests {
 
     fn empty_catalog() -> StreamCatalog {
         StreamCatalog {
+            volume: None,
             resume_position: None,
             video: Vec::new(),
             audio: Vec::new(),
@@ -813,6 +823,7 @@ mod tests {
         let mirror_audio = "https://mirror.example/audio?sign=mirror-audio";
         let mut catalog = empty_catalog();
         let playback = serde_json::from_value(serde_json::json!({
+            "volume": {"measured_i": -21., "target_i": -14., "measured_tp": -3., "target_tp": -1.},
             "dash": {
                 "video": [{"id": 80, "codecid": 7, "baseUrl": video, "backupUrl": [mirror]}],
                 "audio": [
@@ -860,6 +871,8 @@ mod tests {
         }
 
         let audio_only = catalog.media(selected, Some("mirror.example"), true);
+        assert_eq!(audio_only.volume.as_ref().unwrap().gain(), 2.);
+        assert_eq!(catalog.media(selected, None, false).volume.unwrap().gain(), 2.);
         assert_eq!(audio_only.candidates.len(), 2);
         assert_eq!(audio_only.candidates[0].url, mirror_audio);
         assert_eq!(audio_only.candidates[1].url, audio);

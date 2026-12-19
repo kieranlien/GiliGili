@@ -1719,6 +1719,15 @@ impl DetailView {
     }
 
     fn select_sidebar_tab(&mut self, tab: Option<SidebarTab>, cx: &mut Context<Self>) {
+        if let Some(SidebarTab::Episodes(source)) = tab
+            && self
+                .episode_queue
+                .list(source)
+                .is_some_and(|list| self.is_current_episode(&list.current().link))
+        {
+            self.episode_queue.source = Some(source);
+            self.sync_media_episode_neighbors();
+        }
         self.sidebar_tab = tab;
         self.sidebar_cursor = None;
         self.reveal_related_row.set(false);
@@ -1893,103 +1902,65 @@ impl DetailView {
         })))
     }
 
-    pub(super) fn audio_options(&self, cx: &Context<Self>) -> Div {
+    fn queue_order(&self) -> Option<Order> {
+        Some(match &self.mode {
+            PlaybackMode::Season { playback, .. } => playback.queue.order(),
+            PlaybackMode::Offline { playback, .. } => playback.playlist.order(),
+            PlaybackMode::Vod { .. } => self.episode_queue.list(self.current_episode_list()?)?.order(),
+            PlaybackMode::LocalFile { .. } => return None,
+        })
+    }
+
+    pub(super) fn set_queue_order(&mut self, order: Order, cx: &mut Context<Self>) {
+        if let Some(season) = self.mode.season_mut() {
+            season.queue.set_order(order);
+            season.scroll = gpui_kit::UniformListScrollHandle::new();
+        } else if let Some(cached) = self.mode.cached_mut() {
+            cached.playlist.set_order(order);
+        } else if let Some(source) = self.current_episode_list()
+            && let Some(list) = self.episode_queue.list_mut(source)
+        {
+            list.set_order(order);
+        }
+        self.episode_queue.reveal_current.set(true);
+        self.sync_media_episode_neighbors();
+        cx.notify();
+    }
+
+    pub fn queue_options(&self, cx: &Context<Self>) -> Div {
         let policy = [
             (EndBehavior::Advance, "顺序播放"),
-            (EndBehavior::RepeatCurrent, "单曲循环"),
+            (EndBehavior::RepeatCurrent, "单集循环"),
             (EndBehavior::RepeatList, "列表循环"),
             (EndBehavior::Stop, "播完暂停"),
         ];
+        let selected = self.queue_behavior(self.end_behavior());
         let options = self.option_row("播完后").children(policy.map(|(behavior, label)| {
-            ui::button(label, label, self.media_prefs.audio_end == behavior).on_click(cx.listener(
+            ui::button(label, label, selected == behavior).on_click(cx.listener(
                 move |view, _, _, cx| {
-                    view.media_prefs.audio_end = behavior;
-                    cx.emit(MediaChange::AudioEnd(behavior));
-                    cx.notify();
+                    view.repeat_current = None;
+                    view.edit_options(cx, |options| options.end_behavior = Some(behavior));
                 },
             ))
         }));
-        let panel = div().flex().flex_col().gap_2().child(options);
-        let rows = self.mode.cached().map(QueueRows::offline).or_else(|| {
-            let source = self.current_episode_list()?;
-            Some(QueueRows::online(source, self.episode_queue.list(source)?, true))
-        });
-        panel.children(rows.map(|rows| self.audio_queue(rows, cx)))
-    }
-
-    fn audio_queue(&self, rows: QueueRows, cx: &Context<Self>) -> Div {
-        let order = rows.order;
-        let current = rows
-            .current
-            .and_then(|index| match rows.source {
-                QueueSource::Online(_) => Some(index),
-                QueueSource::Offline => self.mode.cached()?.current_row(),
-            })
-            .map(|index| playback_position(index, rows.len, order));
-        let previous = current.and_then(|position| position.checked_sub(1));
-        let next = current
-            .filter(|&position| position + 1 < rows.len)
-            .map(|position| position + 1);
-        let owner = cx.weak_entity();
-        let tracks = uniform_list("audio-playlist-tracks", rows.len, move |range, _, cx| {
-            let Some(view) = owner.upgrade() else {
-                return Vec::new();
-            };
-            range
-                .filter_map(|position| {
-                    let (index, row) = rows.row(view.read(cx), position)?;
-                    let owner = owner.clone();
-                    Some(
-                        div().w_full().pb(px(EPISODE_ROW_GAP)).child(
-                            ui::button(("audio-track", index), &row.title, rows.current == Some(index))
-                                .w_full()
-                                .h(px(SIDEBAR_ROW_HEIGHT))
-                                .justify_start()
-                                .on_click(move |_, window, cx| {
-                                    let _ = owner
-                                        .update(cx, |view, cx| rows.choose(view, index, window, cx));
-                                }),
-                        ),
+        div().flex().flex_col().gap_2().child(options).children(
+            self.queue_order()
+                .filter(|_| self.episode_step_available())
+                .map(|order| {
+                    self.option_row("播放顺序").children(
+                        [
+                            (Order::Forward, "正序"),
+                            (Order::Reverse, "倒序"),
+                            (Order::Shuffle, "随机"),
+                        ]
+                        .map(|(value, label)| {
+                            ui::button(label, label, order == value).on_click(
+                                cx.listener(move |view, _, _, cx| view.set_queue_order(value, cx)),
+                            )
+                        }),
                     )
-                })
-                .collect()
-        })
-        .w_full()
-        .h(px(RowStyle::Text.list_height(rows.len).min(152.)))
-        .on_scroll(ui::stop_vertical_scroll_propagation);
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                self.option_row("播放顺序")
-                    .children([(Order::Forward, "正序"), (Order::Reverse, "倒序")].map(
-                        |(value, label)| {
-                            ui::button(label, label, order == value).on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    if let QueueSource::Online(source) = rows.source
-                                        && let Some(list) = view.episode_queue.list_mut(source)
-                                    {
-                                        list.set_order(value);
-                                    } else if let Some(cached) = view.mode.cached_mut() {
-                                        cached.playlist.set_order(value);
-                                    }
-                                    view.sync_media_episode_neighbors();
-                                    cx.notify();
-                                },
-                            ))
-                        },
-                    ))
-                    .children([("上一曲", previous), ("下一曲", next)].into_iter().filter_map(
-                        |(label, index)| {
-                            let (index, _) = rows.row(self, index?)?;
-                            Some(ui::button(label, label, false).on_click(cx.listener(
-                                move |view, _, window, cx| rows.choose(view, index, window, cx),
-                            )))
-                        },
-                    )),
-            )
-            .child(tracks)
+                }),
+        )
     }
 
     fn episode_list(
@@ -2005,6 +1976,7 @@ impl DetailView {
         let previous = list.previous_index();
         let next = list.next_index();
         let reverse = list.order() == Order::Reverse;
+        let shuffle = list.order() == Order::Shuffle;
         let weak = cx.weak_entity();
         let collection = self
             .episode_queue
@@ -2109,7 +2081,7 @@ impl DetailView {
                                 .text_color(rgb(palette.selection_ink()))
                         })
                         .dropdown_menu_with_anchor(
-                            Anchor::BottomRight,
+                            Anchor::BottomCenter,
                             move |mut menu, _, _| {
                                 for (action, label) in [
                                     (ListAction::All, "播放全部"),
@@ -2127,7 +2099,16 @@ impl DetailView {
                                             }),
                                     );
                                 }
-                                menu
+                                let weak = weak.clone();
+                                menu.item(PopupMenuItem::new("随机播放").checked(shuffle).on_click(
+                                    move |_, _, cx| {
+                                        let _ = weak.update(cx, |view, cx| {
+                                            view.episode_queue.source = Some(source);
+                                            view.episode_queue.autoplay = true;
+                                            view.set_queue_order(Order::Shuffle, cx);
+                                        });
+                                    },
+                                ))
                             },
                         ),
                     )
@@ -2384,7 +2365,7 @@ pub(super) fn playback_positions(len: usize, order: Order) -> impl Iterator<Item
 
 pub(super) fn playback_position(index: usize, len: usize, order: Order) -> usize {
     match order {
-        Order::Forward => index,
+        Order::Forward | Order::Shuffle => index,
         Order::Reverse => len - 1 - index,
     }
 }

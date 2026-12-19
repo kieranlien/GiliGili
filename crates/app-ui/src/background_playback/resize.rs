@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use gpui_kit::{
     AccessibleAction, Context, CursorStyle, DispatchPhase, Div, FocusHandle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, Role, Stateful, Subscription,
@@ -173,7 +174,7 @@ impl Resize {
             .aria_min_numeric_value(f64::from(MiniPlayerWidth::MIN).min(logical))
             .aria_max_numeric_value(max)
             .aria_numeric_value_step(f64::from(KEY_STEP))
-            .tooltip(|window, cx| Tooltip::new("拖动或按方向键调整小窗大小").build(window, cx))
+            .managed_tooltip(|window, cx| Tooltip::new("拖动或按方向键调整小窗大小").build(window, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {

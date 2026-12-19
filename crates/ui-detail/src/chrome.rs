@@ -3,7 +3,7 @@ use gpui_kit::{
     WeakEntity, Window,
     base::{ElementExt, actions::Cancel},
     component::{
-        Disableable, Icon, Placement, Selectable, Sizable,
+        Disableable, Icon, Selectable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
         popover::Popover,
@@ -104,7 +104,7 @@ pub(super) enum ControlPanel {
     Cdn,
     Subtitles,
     Timer,
-    Audio,
+    Queue,
     Translation,
     Volume,
     DanmakuStyle,
@@ -165,7 +165,7 @@ impl MenuPanel for ControlPanel {
             | Self::DanmakuList
             | Self::OtherTools
             | Self::Timer
-            | Self::Audio
+            | Self::Queue
             | Self::Translation => Self::Tools,
             panel => panel,
         }
@@ -360,8 +360,8 @@ impl DetailView {
         let docked = fullscreen && video;
         let theater_available = self.theater_available(window);
         let popup_width = (width - 40.).max(1.);
-        let next = video.then(|| self.next_episode_preview()).flatten();
-        let picker = video.then(|| self.episode_picker(controls, window, cx)).flatten();
+        let next = self.next_episode_preview();
+        let picker = self.episode_picker(controls, window, cx);
         let navigation = next.is_some() || picker.is_some();
         let layout = ControlLayout::for_strip(width, docked, next.is_some(), picker.is_some());
         let compact = layout.compact();
@@ -451,7 +451,6 @@ impl DetailView {
                                     Some(Shortcut::NextEpisode),
                                     cx,
                                 )
-                                .tooltip_placement(Placement::Top)
                                 .on_click(cx.listener(
                                     |view, event, window, cx| {
                                         focus_after_pointer(event, &view.focus, window, cx);
@@ -471,9 +470,6 @@ impl DetailView {
                             ),
                     )
                     .children(danmaku)
-                    .when(!video, |row| {
-                        row.children(self.audio_mode_button(cx).map(|button| button.ghost().small()))
-                    })
                     .child(
                         player::control_group()
                             .when(

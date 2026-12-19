@@ -168,6 +168,7 @@ fn play(url: String, check: impl FnOnce(&dyn Player, &mut Updates)) {
     options.mode = Mode::Audio;
     options.target = None;
     let media = Media {
+        volume: None,
         candidates: vec![MediaCandidate { url, audio: None }],
         referer: REFERER.into(),
     };
@@ -281,6 +282,7 @@ fn slow_seek_uses_backup_at_last_target_and_preserves_pause() {
         options.target = None;
         options.output.buffer = Buffer { mib: 8, seconds: 2 };
         let media = Media {
+            volume: None,
             candidates: ["slow", "backup"]
                 .map(|path| MediaCandidate {
                     url: format!("http://127.0.0.1:{port}/{path}.wav"),

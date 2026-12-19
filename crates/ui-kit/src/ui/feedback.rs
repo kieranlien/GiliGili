@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Div, ElementId, Entity, IntoElement, RenderOnce,
     SharedString, Task, Window,
-    component::{button::Button, menu::PopupMenuItem},
+    component::{Icon, button::Button, menu::PopupMenuItem},
     div,
     prelude::*,
     rgb,
@@ -70,7 +70,15 @@ pub struct CopyButton {
     id: ElementId,
     label: SharedString,
     text: String,
+    icon: Option<Icon>,
     configure: Box<dyn FnOnce(Button) -> Button>,
+}
+
+impl CopyButton {
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
 }
 
 impl RenderOnce for CopyButton {
@@ -78,16 +86,22 @@ impl RenderOnce for CopyButton {
         let state = Feedback::for_control(self.id.clone(), window, cx);
         let label = state.read(cx).copied_label(&self.label).to_owned();
         (self.configure)(Button::new(self.id).accessibility_label(label.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .whitespace_nowrap()
-                    .child(div().h_0().overflow_hidden().invisible().child(self.label))
-                    .child(div().h_0().overflow_hidden().invisible().child(COPIED_LABEL))
-                    .child(div().text_center().truncate().child(label)),
-            )
+            .map(|button| {
+                if let Some(icon) = self.icon {
+                    button.icon(icon).label(label)
+                } else {
+                    button.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .child(div().h_0().overflow_hidden().invisible().child(self.label))
+                            .child(div().h_0().overflow_hidden().invisible().child(COPIED_LABEL))
+                            .child(div().text_center().truncate().child(label)),
+                    )
+                }
+            })
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
                 state.update(cx, |state, cx| state.show(cx));
@@ -100,8 +114,9 @@ pub fn copy_button(
     label: impl Into<SharedString>,
     text: String,
     configure: impl FnOnce(Button) -> Button + 'static,
-) -> impl IntoElement {
+) -> CopyButton {
     CopyButton {
+        icon: None,
         id: id.into(),
         label: label.into(),
         text,

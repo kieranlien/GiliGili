@@ -207,7 +207,7 @@ impl SettingsView {
                     ),
                     cx,
                 );
-                rows.interaction_details(|| [self.volume_limit_row(cx)], cx);
+                rows.interaction_details(|| [self.volume_limit_row(cx), self.balance_row(cx)], cx);
                 return;
             }
         };
@@ -280,7 +280,7 @@ impl SettingsView {
                     "",
                     ui::notice(palette, "无法读取播放器偏好", Some(&error)).into_any_element(),
                 )],
-                vec![self.volume_limit_row(cx)],
+                vec![self.volume_limit_row(cx), self.balance_row(cx)],
             ],
         };
         let group = |title, rows: Vec<Row>| {
@@ -292,6 +292,23 @@ impl SettingsView {
             .gap(ui::settings::SECTION_GAP)
             .child(group("全屏", fullscreen))
             .child(group("控件与窗口", controls))
+    }
+
+    fn balance_row(&self, cx: &Context<Self>) -> Row {
+        const LABEL: &str = "自动平衡视频音量";
+        (
+            Card::PlaybackBehavior,
+            LABEL,
+            "使用视频响度信息，减少切换时的音量落差",
+            self.settings_toggle(
+                "volume-balance",
+                LABEL,
+                self.settings.media.volume.balance,
+                |settings| &mut settings.media.volume.balance,
+                cx,
+            )
+            .into_any_element(),
+        )
     }
 
     fn interaction_rows(
@@ -326,8 +343,9 @@ impl SettingsView {
         let controls = vec![
             progress,
             self.volume_limit_row(cx),
+            self.balance_row(cx),
             flag(
-                "最小化时暂停，恢复窗口后继续播放",
+                "最小化时暂停，恢复窗口后继续播放（仅音频除外）",
                 options.pause_hidden,
                 |o| &mut o.pause_hidden,
             ),

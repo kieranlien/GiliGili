@@ -106,7 +106,7 @@ impl DetailView {
                 tools(260., Some(self.other_tools(status, fullscreen, theater_available, cx)))
             }
             Some(ControlPanel::Timer) => tools(300., Some(div().child(self.timer.clone()))),
-            Some(ControlPanel::Audio) => tools(295., Some(self.audio_options(cx))),
+            Some(ControlPanel::Queue) => tools(295., Some(self.queue_options(cx))),
             Some(ControlPanel::Translation) => tools(295., Some(self.translation_options(cx))),
             Some(ControlPanel::Info) => tools(statistics::WIDTH, Some(self.info_panel(cx))),
             Some(ControlPanel::Seek) => tools(280., Some(self.seek_editor(cx))),
@@ -212,6 +212,15 @@ impl DetailView {
             .child(statistics::body(status, self.statistics_media_id(), rates, palette))
     }
 
+    pub fn audio_statistics(&self) -> Div {
+        statistics::body(
+            self.statistics_status(),
+            self.statistics_media_id(),
+            Default::default(),
+            self.palette.player(),
+        )
+    }
+
     fn statistics_status(&self) -> Option<&Status> {
         match &self.playback {
             Playback::Active { status, .. } => Some(status),
@@ -263,7 +272,10 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .when(video, |panel| {
-                panel.children(self.audio_mode_button(cx).map(|button| row(button, "sound-high", None)))
+                panel.children(
+                    self.audio_mode_button(cx)
+                        .map(|button| row(button, "sound-high", Some(Shortcut::AudioOnly))),
+                )
             })
             .when(layout.compact(), |panel| {
                 panel.child(self.overflow_tools(
@@ -309,10 +321,10 @@ impl DetailView {
                 "repeat",
                 Some(Shortcut::Repeat),
             ))
-            .when(self.media.audio_only, |panel| {
+            .when(self.episode_step_available() || self.media.audio_only, |panel| {
                 panel.child(row(
-                    button("audio-playlist", "音频播放列表").on_click(cx.listener(
-                        |view, _, window, cx| view.open_control_panel(ControlPanel::Audio, window, cx),
+                    button("queue-options", "播放顺序与循环").on_click(cx.listener(
+                        |view, _, window, cx| view.open_control_panel(ControlPanel::Queue, window, cx),
                     )),
                     "list-video",
                     None,
@@ -565,7 +577,7 @@ impl DetailView {
                     )
                     .children(
                         self.translation_button(cx)
-                            .map(|button| row(button, "sound-high", None)),
+                            .map(|button| row(button, "sound-high", Some(Shortcut::AudioOnly))),
                     ),
             )
             .child(

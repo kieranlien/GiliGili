@@ -101,11 +101,19 @@ impl DetailView {
         }
     }
 
-    pub fn background_audio(&self) -> Option<BackgroundAudio> {
+    pub fn rewind_audio(&mut self, cx: &mut Context<Self>) {
+        self.seek(-self.settings.seek_seconds, cx);
+    }
+
+    pub fn next_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_episode(super::input::Direction::Forward, window, cx);
+    }
+
+    pub(super) fn audio_status(&self) -> Option<&'static str> {
         if !self.media.audio_only || self.player_window.in_pip() {
             return None;
         }
-        let status = match &self.playback {
+        Some(match &self.playback {
             Playback::Active { status, .. } => match status.phase {
                 Phase::Loading => "加载中",
                 Phase::Buffering => "缓冲中",
@@ -117,8 +125,24 @@ impl DetailView {
             Playback::Idle if self.play_on_load => "加载中",
             Playback::Resolving(_) => "加载中",
             _ => return None,
-        };
+        })
+    }
+
+    pub fn background_audio(&self) -> Option<BackgroundAudio> {
+        let status = self.audio_status()?;
         Some(BackgroundAudio {
+            rate: Some(self.video_options().rate),
+            volume: self.player_volume().level,
+            timeline: match &self.playback {
+                Playback::Active { status, .. } if status.duration > 0. => Some((
+                    status.position as u64,
+                    status.duration.ceil() as u64,
+                    self.settings.seek_seconds,
+                )),
+                _ => None,
+            },
+            next: self.media_episode_neighbors().is_some_and(|n| n.next),
+            restore: self.can_toggle_audio(),
             title: self.playback_title(),
             status,
             toggle: self.mini_player_toggle(),
@@ -131,7 +155,7 @@ impl DetailView {
         }
         match &self.playback {
             Playback::Active { status, .. } => match status.phase {
-                Phase::Paused => Some(MiniPlayerToggle::Resume),
+                Phase::Paused | Phase::Ended => Some(MiniPlayerToggle::Resume),
                 Phase::Playing | Phase::Buffering => Some(MiniPlayerToggle::Pause),
                 _ => None,
             },

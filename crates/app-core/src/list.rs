@@ -544,6 +544,7 @@ fn match_episode(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ListAction {
+    Audio,
     All,
     Continue,
     Reverse,
@@ -572,7 +573,7 @@ impl ListAction {
                 .map(|(_, _, index)| index)
         };
         let (index, order, from_beginning) = match self {
-            Self::All => (0, Order::Forward, true),
+            Self::All | Self::Audio => (0, Order::Forward, true),
             Self::Continue => {
                 recent()
                     .map(|index| (index, Order::Forward, false))

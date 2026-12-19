@@ -155,6 +155,7 @@ impl LiveView {
                 self.toggle_expanded_chat(window, cx);
             }
             Shortcut::Lock if !self.audio_only => self.toggle_control_lock(window, cx),
+            Shortcut::AudioOnly => self.set_audio_only(!self.audio_only, window, cx),
             Shortcut::Screenshot if !self.audio_only => self.take_screenshot(window, cx),
             Shortcut::ComposeDanmaku => self.open_keyboard_chat(window, cx),
             _ => return false,
@@ -248,6 +249,7 @@ impl LiveView {
                 true
             }
             Shortcut::Danmaku => !self.audio_only,
+            Shortcut::AudioOnly => self.active().is_some(),
             Shortcut::Screenshot => !self.audio_only && self.frame.read(cx).current.is_some(),
             Shortcut::Pip => self.can_open_pip(window) && self.active().is_some(),
             Shortcut::Theater => self.theater_shortcut_available(window),

@@ -149,6 +149,7 @@ mod tests {
         let audio_backup = "https://audio.example/audio";
         let endpoint = |host: &str, url: &str| CdnEndpoint { host: host.into(), url: url.into() };
         let mut catalog = StreamCatalog {
+            volume: None,
             video: Vec::new(),
             audio: vec![AudioTrack {
                 quality: AudioQuality::Kbps192.code(),

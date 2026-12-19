@@ -31,6 +31,74 @@ fn cache_settings(mpv: &Mpv) -> (f64, f64, bool) {
 }
 
 #[test]
+fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
+    use std::io::{Seek, SeekFrom};
+    let mut wav = audio();
+    wav.seek(SeekFrom::Start(44)).unwrap();
+    wav.write_all(&[160, 128, 96, 128].repeat(8000)).unwrap();
+    let (mpv, configured) = initialize_mpv(|init| {
+        init.set_option("ao", "null")?;
+        init.set_option("vid", "no")?;
+        init.set_option("volume-gain", -3_f64)
+    })
+    .unwrap();
+    configured.unwrap();
+    mpv.command("loadfile", &[wav.path().to_str().unwrap()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
+        assert!(Instant::now() < deadline);
+    }
+    let gate = OutputGate::default();
+    let mut meter = AudioMeter::default();
+    assert!(meter.sample(&mpv, &gate, true).is_none());
+    let rx = gate.subscribe_levels();
+    let mut peak = 0_f32;
+    while peak < 0.5 {
+        assert!(Instant::now() < deadline, "no audio level from libmpv");
+        meter.sample(&mpv, &gate, true);
+        peak = peak.max(rx.try_recv().unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    mpv.command("seek", &["5", "absolute+exact"]).unwrap();
+    while meter.level > 0. {
+        assert!(Instant::now() < deadline, "meter did not settle on silent PCM");
+        meter.sample(&mpv, &gate, true);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(rx);
+    assert!(meter.sample(&mpv, &gate, true).is_none());
+    assert!(!gate.levels_requested());
+    assert_eq!(mpv.get_property::<f64>("volume-gain").unwrap(), -3.);
+    assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-level"));
+}
+
+#[test]
+fn fade_changes_only_gain_and_delays_pause_until_silent() {
+    let mpv = cached_player(false);
+    mpv.set_property("volume", 61_f64).unwrap();
+
+    let mut pause = PlaybackPause::default();
+    pause.begin_fade(&mpv, -4.);
+    let gain = || mpv.get_property::<f64>("volume-gain").unwrap();
+    assert!(gain() <= -90.);
+    assert!(pause.tick(&mpv, false).unwrap().is_none());
+    assert!(pause.tick(&mpv, true).unwrap().is_some());
+    pause.fade.as_mut().unwrap().last = Some(Instant::now() - Duration::from_millis(160));
+    pause.tick(&mpv, true).unwrap();
+    assert_eq!(gain(), -4.);
+    pause.paused = true;
+    pause.apply(&mpv).unwrap();
+    assert!(!read_flag(&mpv, "pause").unwrap());
+    pause.fade.as_mut().unwrap().last = Some(Instant::now() - Duration::from_millis(160));
+    pause.tick(&mpv, true).unwrap();
+    assert!(read_flag(&mpv, "pause").unwrap());
+    assert!(gain() <= -90.);
+    pause.resume(&mpv, false).unwrap();
+    assert!(pause.tick(&mpv, true).unwrap().is_some());
+    assert_eq!(mpv.get_property::<f64>("volume").unwrap(), 61.);
+}
+
+#[test]
 fn preview_limits_read_ahead_until_playback_starts() {
     let mpv = cached_player(true);
     let mut pause = PlaybackPause::new(&mpv, true, Some(PREVIEW_READ_AHEAD));
@@ -325,6 +393,7 @@ fn split_audio_recovery_keeps_the_first_frame_paused_until_audio_is_selected() {
     let audio = audio();
     let missing = audio.path().with_extension("missing").to_string_lossy().into_owned();
     let source = Source::Online(Media {
+        volume: None,
         candidates: vec![MediaCandidate {
             url: video.path().to_string_lossy().into_owned(),
             audio: Some(Arc::new(AudioCandidates {
@@ -487,6 +556,7 @@ fn complete<F: Future>(future: F, deadline: Instant) -> F::Output {
 
 pub(super) fn online(path: &Path) -> Source {
     Source::Online(Media {
+        volume: None,
         candidates: vec![MediaCandidate {
             url: path.to_string_lossy().into_owned(),
             audio: None,

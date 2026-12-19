@@ -110,6 +110,10 @@ fn stream_track<E: Styled>(element: E, palette: Palette) -> E {
 }
 
 impl MediaState {
+    pub(super) fn new(audio_only: bool) -> Self {
+        Self { audio_only, ..Self::default() }
+    }
+
     pub(super) fn quality(&self) -> Option<u32> {
         let streams = self.streams.as_ref()?;
         Some(streams.catalog.video[streams.selection.video].quality)
@@ -302,6 +306,9 @@ impl DetailView {
                 self.sync_subtitles(cx);
             }
             self.player_window.refresh(cx);
+            if self.media.audio_only {
+                cx.notify();
+            }
         }
         if let Some(level) = change.committed {
             cx.emit(MediaChange::Volume(level));
@@ -371,9 +378,29 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(start) = self.selection_start() else {
+        if let Some(start) = self.selection_start() {
+            self.restart_at(start, quality_switch, window, cx);
+        }
+    }
+
+    pub(super) fn restart_at(
+        &mut self,
+        start: media_core::playback::Start,
+        quality_switch: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = self.mode.file_path() {
+            self.start_player(
+                Source::File(path.to_owned()),
+                super::local_title(path),
+                start,
+                None,
+                window,
+                cx,
+            );
             return;
-        };
+        }
         let Load::Ready(video) = &self.detail else {
             return;
         };
@@ -768,28 +795,53 @@ impl DetailView {
         }
     }
 
+    pub fn audio_quality_panel(&self, cx: &Context<Self>) -> Option<Div> {
+        self.active_streams().map(|streams| self.quality_options(streams, cx))
+    }
+
+    pub(super) fn can_toggle_audio(&self) -> bool {
+        self.playback_kind().is_local_file()
+            || self.playback_kind() != super::PlaybackKind::OfflineAudio
+                && matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
+    }
+
+    pub fn toggle_audio_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_toggle_audio() {
+            return;
+        }
+        self.media.audio_only = !self.media.audio_only;
+        self.fullscreen.on_start.cancel();
+        if self.media.audio_only {
+            self.expand_audio_details();
+            if self.is_player_fullscreen(window) {
+                self.toggle_fullscreen(window, cx);
+            }
+            if self.layout.is_theater() {
+                self.toggle_theater(window, cx);
+            }
+        }
+        if self.media.audio_only && matches!(self.playback, Playback::Idle) {
+            self.play(window, cx);
+        } else {
+            self.restart_selection(None, window, cx);
+        }
+        self.close_control_panel();
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
     pub(super) fn audio_mode_button(&self, cx: &Context<Self>) -> Option<Button> {
-        if self.playback_kind() == super::PlaybackKind::OfflineAudio
-            || !matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
-        {
+        if !self.can_toggle_audio() {
             return None;
         }
-        let label = if self.media.audio_only {
-            "恢复画面"
-        } else {
-            "仅播放音频"
-        };
+        let label = "仅播放音频";
         Some(
-            ui::button("audio-mode", label, false).on_click(cx.listener(|view, _, window, cx| {
-                view.media.audio_only = !view.media.audio_only;
-                view.fullscreen.on_start.cancel();
-                if view.is_player_fullscreen(window) && view.media.audio_only {
-                    view.toggle_fullscreen(window, cx);
-                }
-                view.restart_selection(None, window, cx);
-                view.close_control_panel();
-                cx.notify();
-            })),
+            ui::button("audio-mode", label, false)
+                .when_some(
+                    self.shortcut_label(ui_core::shortcuts::Shortcut::AudioOnly, cx),
+                    |button, key| button.tooltip(format!("{label} ({key})")),
+                )
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_audio_only(window, cx))),
         )
     }
 
@@ -1039,6 +1091,7 @@ mod tests {
     #[test]
     fn only_automatic_video_steps_down_after_route_exhaustion() {
         let mut catalog = StreamCatalog {
+            volume: None,
             video: Vec::new(),
             audio: Vec::new(),
             translations: Vec::new(),

@@ -382,7 +382,7 @@ pub enum MediaChange {
     Volume(u16),
     PreferredCdn(CdnKind, Option<String>),
     LiveDisplay(LiveDisplay),
-    AudioEnd(EndBehavior),
+
     PlaylistCovers(bool),
     PlayerSidebarWidth(PlayerSidebarWidth),
 }
@@ -393,7 +393,7 @@ impl MediaChange {
             Self::Volume(level) => prefs.volume.level = (*level).min(prefs.volume.limit),
             Self::PreferredCdn(kind, host) => kind.set_preferred(prefs, host.clone()),
             Self::LiveDisplay(display) => prefs.live_display = *display,
-            Self::AudioEnd(behavior) => prefs.audio_end = *behavior,
+
             Self::PlaylistCovers(show) => prefs.playlist_covers = *show,
             Self::PlayerSidebarWidth(width) => prefs.player_sidebar_width = *width,
         }
@@ -827,6 +827,18 @@ mod tests {
         let saved = serde_json::to_string(&prefs).unwrap();
         let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
         assert!(restored.home_mini_player);
+    }
+
+    #[test]
+    fn volume_balance_defaults_on_for_existing_levels_and_saves_opt_out() {
+        let mut prefs: MediaPrefs =
+            serde_json::from_str(r#"{"volume":{"level":72,"limit":150}}"#).unwrap();
+        assert!(prefs.volume.balance);
+        prefs.volume.balance = false;
+        let saved: MediaPrefs = serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
+        assert_eq!(saved.volume, prefs.volume);
+        assert_eq!(saved.output(false, Default::default()).volume.level, 72);
+        assert!(!saved.output(false, Default::default()).volume.balance);
     }
 
     #[test]

@@ -146,12 +146,7 @@ impl VolumeControl {
         (level != previous || self.muted && delta.abs() >= 1.).then_some(level / limit)
     }
 
-    pub(crate) fn inline<T: 'static>(
-        &self,
-        volume: Volume,
-        handle: VolumeHandler<T>,
-        cx: &Context<T>,
-    ) -> Div {
+    pub fn inline<T: 'static>(&self, volume: Volume, handle: VolumeHandler<T>, cx: &Context<T>) -> Div {
         let level = self.effective(volume).level;
         let (icon, label) = if level == 0 {
             ("sound-off", "取消静音 (M)")
@@ -173,7 +168,7 @@ impl VolumeControl {
             .child(
                 div()
                     .w(px(82.))
-                    .child(Slider::new(&self.slider).horizontal().accessibility_label("预览音量")),
+                    .child(Slider::new(&self.slider).horizontal().accessibility_label("音量")),
             )
             .child(div().w(px(38.)).text_right().child(format!("{level}%")))
     }

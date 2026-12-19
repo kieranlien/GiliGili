@@ -284,6 +284,13 @@ impl DetailView {
         if season.section == section && *season.queue.current() == index {
             return;
         }
+        if season.section == section
+            && let Some(position) = season.queue.entries().iter().position(|&entry| entry == index)
+        {
+            season.queue.select(position);
+            self.play_selected_season_episode(None, window, cx);
+            return;
+        }
         let Some(queue) = SeasonPlayback::queue(&season.work, section, index, season.queue.order())
         else {
             return;
@@ -544,7 +551,7 @@ impl DetailView {
                 button(label, true)
                     .child(Icon::new(IconName::ChevronDown).size(px(12.)))
                     .disabled(season.follow.busy())
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
                         for next in FollowStatus::FOLLOWING.into_iter().chain([FollowStatus::Unfollowed])
                         {
                             let view = view.clone();
@@ -660,7 +667,11 @@ impl DetailView {
         let work = &season.work;
         let section = &work.sections[season.shown_section];
         let reverse = season.queue.order() == Order::Reverse;
-        let order = if reverse { Order::Forward } else { Order::Reverse };
+        let (order_label, order) = match season.queue.order() {
+            Order::Forward => ("正序", Order::Reverse),
+            Order::Reverse => ("倒序", Order::Shuffle),
+            Order::Shuffle => ("随机", Order::Forward),
+        };
         let palette = layout.palette(self.palette);
         let group = season.shown_section;
         let episodes = work.clone();
@@ -784,7 +795,7 @@ impl DetailView {
                 .accessibility_label(label.clone())
                 .child(div().min_w_0().flex_1().truncate().child(label))
                 .child(Icon::new(IconName::ChevronDown).size(px(14.)))
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
                     for (id, title) in &choices {
                         let id = *id;
                         let view = view.clone();
@@ -841,30 +852,20 @@ impl DetailView {
                             }),
                         ))
                         .child(
-                            ui::chip(
-                                "season-order",
-                                if reverse { "倒序" } else { "正序" },
-                                false,
-                                palette,
-                            )
-                            .flex_none()
-                            .child(
-                                Icon::empty()
-                                    .path(if reverse {
-                                        "iconoir/sort-descending.svg"
-                                    } else {
-                                        "iconoir/sort-ascending.svg"
-                                    })
-                                    .size(px(14.)),
-                            )
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(season) = view.mode.season_mut() {
-                                    season.queue.set_order(order);
-                                    season.scroll = UniformListScrollHandle::new();
-                                    view.sync_media_episode_neighbors();
-                                    cx.notify();
-                                }
-                            })),
+                            ui::chip("season-order", order_label, false, palette)
+                                .flex_none()
+                                .child(
+                                    Icon::empty()
+                                        .path(if reverse {
+                                            "iconoir/sort-descending.svg"
+                                        } else {
+                                            "iconoir/sort-ascending.svg"
+                                        })
+                                        .size(px(14.)),
+                                )
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.set_queue_order(order, cx);
+                                })),
                         ),
                 )
                 .child(layout.rows(rows, &season.scroll, season.episode_list_height(None)))

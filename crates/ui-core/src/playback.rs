@@ -176,10 +176,12 @@ pub struct VideoOpen {
     pub playlist: Option<Playlist<Episode>>,
     pub anchor: Option<CommentAnchor>,
     pub play_now: bool,
+    pub audio_only: bool,
 }
 
 #[derive(Clone)]
 pub struct ListPlayback {
+    pub audio_only: bool,
     playlist: Playlist<Episode>,
     from_beginning: bool,
 }
@@ -196,6 +198,7 @@ impl ListPlayback {
     pub fn new(entries: Vec<Episode>, action: ListAction, cx: &gpui_kit::App) -> Option<Self> {
         let start = action.start(&entries, LocalHistory::recent_playback(cx))?;
         Some(Self {
+            audio_only: action == ListAction::Audio,
             playlist: Playlist::new(entries, start.index, start.order)?,
             from_beginning: start.from_beginning,
         })

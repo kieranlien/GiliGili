@@ -1,5 +1,6 @@
 #[cfg(feature = "playback-test")]
 pub mod playback_test;
+mod audio;
 mod cast;
 mod chrome;
 mod commands;
@@ -654,7 +655,7 @@ impl DetailView {
 
     fn build(
         mode: PlaybackMode,
-        VideoOpen { card, playlist, anchor, play_now }: VideoOpen,
+        VideoOpen { card, playlist, anchor, play_now, audio_only }: VideoOpen,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -723,7 +724,12 @@ impl DetailView {
             .zip(mode.video_link())
             .map(|(anchor, link)| (link.id.clone(), anchor));
         let media_prefs = cx.global::<CurrentSettings>().0.media.clone();
-        let layout = mode.opening_layout(media_prefs.layouts);
+        let layout = if audio_only {
+            LayoutChoice::Selected(ui_core::preferences::media::PlaybackLayout::Standard)
+        } else {
+            mode.opening_layout(media_prefs.layouts)
+        };
+        let media = MediaState::new(audio_only);
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let sponsor = cx.observe(&ui_core::sponsor::connection(cx), Self::sponsor_changed);
@@ -766,7 +772,7 @@ impl DetailView {
             reveal_related_row: Default::default(),
             episode_scroll: UniformListScrollHandle::new(),
             detail: Load::Loading,
-            media: MediaState::default(),
+            media,
             media_prefs,
             download_panel: None,
             download_focus: cx.focus_handle().tab_stop(true),
@@ -2070,7 +2076,10 @@ impl DetailView {
         let started = self.fullscreen.on_start.take_on_start(&current.phase);
         let phase = current.phase.clone();
         let phase_changed = status.phase != phase;
-        let transport_changed = status.presentation_changed(&current);
+        let transport_changed = status.presentation_changed(&current)
+            || self.media.audio_only
+                && (status.position as u64 != current.position as u64
+                    || status.duration != current.duration);
         let pip_progress_changed = self.player_window.in_pip()
             && (status.position != current.position || status.duration != current.duration);
         let stats_changed = self.control_menu.active() == Some(chrome::ControlPanel::Info)
@@ -2144,7 +2153,10 @@ impl DetailView {
         if phase_changed {
             self.show_controls(window, cx);
         }
-        if window.visibility() == WindowVisibility::Hidden && self.options.pause_hidden {
+        if window.visibility() == WindowVisibility::Hidden
+            && self.options.pause_hidden
+            && !self.media.audio_only
+        {
             self.visibility_changed(WindowVisibility::Hidden, cx);
         }
         if finished {
@@ -2189,7 +2201,7 @@ impl DetailView {
             || self.previewing_segment() != previewing
             || self.manual_segment() != manual_segment_before
             || self.interaction.presentation(self.playback_position()) != interaction_before;
-        if video_visible || self.media.audio_only {
+        if video_visible {
             self.sync_progress(transport_changed || seeking, window, cx);
         }
         if controls_changed {
@@ -2911,24 +2923,6 @@ impl DetailView {
                     .child(self.playback_finished(layout, cx))
                     .into_any_element()
             }
-            Playback::Active { status, .. } if self.media.audio_only => {
-                let label = match status.phase {
-                    Phase::Loading => "正在加载音频…",
-                    Phase::Buffering => "正在缓冲音频…",
-                    _ => "音频播放",
-                };
-                stage
-                    .child(player::audio_card(
-                        self.palette.player(),
-                        self.player_cover_image(cover),
-                        label,
-                        match &self.detail {
-                            Load::Ready(video) => Some(video.detail.title.clone()),
-                            _ => None,
-                        },
-                    ))
-                    .into_any_element()
-            }
             Playback::Active { player, status, progress, quality_switch, .. } => {
                 let waiting = player::Waiting::video(
                     &status.phase,
@@ -3082,14 +3076,7 @@ impl DetailView {
         let foreground_clear = foreground.iter().all(Option::is_none);
         let content = card
             .when(fullscreen, |card| card.size_full())
-            .children(
-                self.media
-                    .audio_only
-                    .then(|| div().track_focus(&self.controls_focus).child(self.control_strip())),
-            )
-            .children(
-                (!self.media.audio_only).then(|| self.vod_overlay(layout, foreground_clear, window, cx)),
-            )
+            .child(self.vod_overlay(layout, foreground_clear, window, cx))
             .children(self.hint.render(window, cx))
             .children(self.danmaku_feedback(cx))
             .children(foreground.into_iter().flatten());

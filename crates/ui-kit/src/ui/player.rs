@@ -2,6 +2,8 @@ pub mod compose;
 pub mod danmaku;
 pub mod frame;
 mod fullscreen;
+mod spectrum;
+pub use spectrum::spectrum;
 pub mod input;
 pub mod menu;
 pub mod overlay;
@@ -19,7 +21,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Context, Div, ElementId, FontWeight, PathBuilder, Pixels, SharedString, Stateful, Task, Window,
+    App, Context, Div, ElementId, PathBuilder, Pixels, SharedString, Stateful, Task, Window,
     assets::IconName,
     base::motion::{Presence, PresenceSample, Transition},
     black, canvas,
@@ -46,6 +48,11 @@ pub struct MiniPlayerContent {
 
 #[derive(PartialEq, Eq)]
 pub struct BackgroundAudio {
+    pub rate: Option<u16>,
+    pub volume: u16,
+    pub timeline: Option<(u64, u64, i32)>,
+    pub next: bool,
+    pub restore: bool,
     pub title: String,
     pub status: &'static str,
     pub toggle: Option<MiniPlayerToggle>,
@@ -58,7 +65,7 @@ pub enum MiniPlayerToggle {
 }
 
 pub const ASPECT_RATIO: f32 = 16. / 9.;
-pub const AUDIO_HEIGHT: f32 = 154.;
+
 pub const CONTROL_SIZE: f32 = 32.;
 pub const VOD_STRIP: f32 = vod::TIMELINE_HEIGHT + vod::CONTROL_SIZE + 6.;
 pub const EXIT_FULLSCREEN_TOOLTIP: &str = "退出全屏  [Esc]";
@@ -262,41 +269,6 @@ pub fn poster(cover: impl IntoElement) -> Div {
         .inset_0()
         .child(cover)
         .child(div().absolute().inset_0().bg(rgb(color::CANVAS).opacity(0.36)))
-}
-
-pub fn audio_card(
-    palette: Palette,
-    cover: impl IntoElement,
-    label: &'static str,
-    title: Option<String>,
-) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .gap_4()
-        .px_5()
-        .bg(palette.surface_fill())
-        .child(
-            div()
-                .size(px(112.))
-                .flex_none()
-                .rounded_md()
-                .overflow_hidden()
-                .child(cover),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_sm().text_color(rgb(palette.muted)).child(label))
-                .children(
-                    title
-                        .map(|title| div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(title)),
-                ),
-        )
 }
 
 pub fn sidebar_tabs(palette: Palette) -> Div {
@@ -682,6 +654,14 @@ impl gpui_kit::RenderOnce for Waiting {
     }
 }
 
+pub fn current_rate_label(rate: u16) -> String {
+    if rate == media_core::playback::NORMAL_RATE {
+        "1.0×".into()
+    } else {
+        rate_label(rate)
+    }
+}
+
 pub fn rate_label(rate: u16) -> String {
     let rate = format!("{:.2}", f64::from(rate) / 100.);
     format!("{}×", rate.trim_end_matches('0').trim_end_matches('.'))
@@ -690,6 +670,13 @@ pub fn rate_label(rate: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_speed_preserves_normal_and_fractional_labels() {
+        assert_eq!(current_rate_label(100), "1.0×");
+        assert_eq!(current_rate_label(125), "1.25×");
+        assert_eq!(current_rate_label(150), "1.5×");
+    }
 
     #[test]
     fn start_and_rebuffering_use_distinct_labels() {

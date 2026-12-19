@@ -122,6 +122,7 @@ impl app_core::cast::Casting for Api {
         let track =
             track.ok_or_else(|| RequestError::Unavailable("此视频没有可投屏的 MP4 播放流。".into()))?;
         Ok(Media {
+            volume: None,
             candidates: track
                 .urls
                 .into_iter()
@@ -693,7 +694,7 @@ pub(super) struct Playback {
     durl: Option<Vec<Progressive>>,
     durls: Option<Vec<ProgressiveQuality>>,
     support_formats: Option<Vec<WireQuality>>,
-    volume: Option<TrackVolume>,
+    pub volume: Option<TrackVolume>,
     clip_info_list: Option<Vec<WireClip>>,
 }
 

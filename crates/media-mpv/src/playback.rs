@@ -151,7 +151,79 @@ struct MpvPlayer {
 }
 
 #[derive(Default)]
+struct AudioMeter {
+    requested: bool,
+    next: Option<Instant>,
+    level: f32,
+}
+
+impl AudioMeter {
+    fn sample(&mut self, mpv: &Mpv, gate: &OutputGate, audible: bool) -> Option<Instant> {
+        let requested = gate.levels_requested();
+        if self.requested != requested {
+            self.requested = requested;
+            if !requested {
+                if self.next.take().is_some() {
+                    let _ = mpv.command("af", &["remove", "@gili-level"]);
+                }
+                self.level = 0.;
+                return None;
+            }
+            const FILTER: &str = "@gili-level:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level]";
+            if mpv.command("af", &["add", FILTER]).is_ok() {
+                self.next = Some(Instant::now());
+            }
+        }
+        let now = Instant::now();
+        if now >= self.next? {
+            let db = audible
+                .then(|| {
+                    mpv.get_property::<String>(
+                        "af-metadata/gili-level/by-key/lavfi.astats.Overall.RMS_level",
+                    )
+                    .ok()
+                })
+                .flatten()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(-70.);
+            self.smooth(db);
+            gate.publish_level(self.level);
+            self.next = Some(now + Duration::from_millis(42));
+        }
+        self.next
+    }
+
+    fn smooth(&mut self, db: f32) {
+        let target = ((db + 60.) / 48.).clamp(0., 1.);
+        self.level += (target - self.level) * if target > self.level { 0.72 } else { 0.32 };
+        if self.level < 0.005 {
+            self.level = 0.;
+        }
+    }
+}
+
+struct GainFade {
+    gain: f64,
+    level: f64,
+    last: Option<Instant>,
+}
+
+impl GainFade {
+    fn advance(&mut self, now: Instant, paused: bool) -> f64 {
+        let elapsed = self
+            .last
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f64());
+        let step = elapsed / 0.15;
+        self.level = (self.level + if paused { -step } else { step }).clamp(0., 1.);
+        (self.gain + 20. * self.level.log10()).max(-96.)
+    }
+}
+
+#[derive(Default)]
 struct PlaybackPause {
+    fade: Option<GainFade>,
     paused: bool,
     startup_hold: bool,
     suspended: Option<CacheReadAhead>,
@@ -171,10 +243,47 @@ impl PlaybackPause {
         }
     }
 
+    fn begin_fade(&mut self, mpv: &Mpv, gain: f64) {
+        if mpv.set_property("volume-gain", -96_f64).is_ok() {
+            self.fade = Some(GainFade { gain, level: 0., last: None });
+        }
+    }
+
+    fn tick(&mut self, mpv: &Mpv, ready: bool) -> libmpv2::Result<Option<Instant>> {
+        let Some(fade) = &mut self.fade else {
+            return Ok(None);
+        };
+        if !ready || self.startup_hold || self.suspended.is_some() {
+            fade.last = None;
+            return Ok(None);
+        }
+        let target = if self.paused { 0. } else { 1. };
+        if fade.level == target {
+            return Ok(None);
+        }
+        let now = Instant::now();
+        mpv.set_property("volume-gain", fade.advance(now, self.paused))?;
+        if fade.level == target {
+            fade.last = None;
+            if self.paused {
+                mpv.set_property("pause", true)?;
+            }
+            return Ok(None);
+        }
+        Ok(Some(now + Duration::from_millis(8)))
+    }
+
     fn apply(&mut self, mpv: &Mpv) -> libmpv2::Result<()> {
         let paused = self.paused || self.startup_hold || self.is_suspended();
         if !paused && let Some(cache) = self.preload.take() {
             cache.restore(mpv);
+        }
+        if self.paused
+            && !self.startup_hold
+            && !self.is_suspended()
+            && self.fade.as_ref().is_some_and(|fade| fade.level > 0.)
+        {
+            return Ok(());
         }
         mpv.set_property("pause", paused)
     }
@@ -294,6 +403,8 @@ impl MpvBackend {
         let config = WorkerConfig {
             online: matches!(media, Source::Online(_)),
             gain: match &media {
+                _ if !options.output.volume.balance => 0.,
+                Source::Online(media) => media.volume.as_ref().map_or(0., TrackVolume::gain),
                 Source::Local(media) => media.volume.as_ref().map_or(0., TrackVolume::gain),
                 _ => 0.,
             },
@@ -550,7 +661,8 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
                     Err(error) => return Err(error),
                 }
             }
-        } else if gain != 0. {
+        }
+        if gain != 0. {
             match init.set_option("volume-gain", gain) {
                 Ok(()) => {}
                 Err(MpvError::Raw(mpv_error::OptionNotFound)) => {
@@ -593,7 +705,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             }),
             _ => None,
         };
-        let result = play(&mpv, &mut renderer, &wake, job, relay.as_deref());
+        let result = play(&mpv, &mut renderer, &wake, job, relay.as_deref(), gain);
         if let Err(message) = result {
             let video_routes_exhausted = !audio_only && relay.as_ref().is_some_and(|r| r.exhausted());
             reporter.publish(
@@ -625,6 +737,7 @@ fn play<'a>(
     wake: &Arc<Wake>,
     job: Job,
     relay: Option<&dyn PlaybackRelay>,
+    gain: f64,
 ) -> Result<(), String> {
     let Job {
         relay: _,
@@ -700,7 +813,10 @@ fn play<'a>(
             pacer: FramePacer::default(),
         },
         pause: PlaybackPause::new(mpv, start.paused, initial_read_ahead),
+        meter: matches!(options.mode, Mode::Audio | Mode::Live { audio_only: true })
+            .then(AudioMeter::default),
     };
+    playback.pause.begin_fade(mpv, gain);
     let mut exhausted_audio = Vec::new();
     let mut candidates = candidates.into_iter().peekable();
     let video = renderer.is_some();
@@ -913,6 +1029,7 @@ struct Playback<'a> {
     segment_muted: bool,
     muted: bool,
     pause: PlaybackPause,
+    meter: Option<AudioMeter>,
 }
 
 #[derive(Default)]
@@ -979,6 +1096,10 @@ impl Playback<'_> {
             wake.wait(&self.commands, deadline, || {
                 self.reporter.is_closed()
                     || self.desired_mute() != self.muted
+                    || self
+                        .meter
+                        .as_ref()
+                        .is_some_and(|meter| meter.requested != self.gate.levels_requested())
                     || stream.ready() && self.gate.video_visible() != video_visible
             })?
         };
@@ -1237,6 +1358,18 @@ fn play_url(
         };
         #[cfg(not(target_os = "macos"))]
         let deadline = deadline.into_iter().chain(playback.interpolation.deadline()).min();
+        let fade = playback.pause.tick(mpv, stream.ready()).map_err(stream_error)?;
+        let sample = playback.meter.as_mut().and_then(|meter| {
+            meter.sample(
+                mpv,
+                &playback.gate,
+                !playback.muted
+                    && status.volume != Some(0)
+                    && !playback.pause.paused
+                    && status.phase == Phase::Playing,
+            )
+        });
+        let deadline = deadline.into_iter().chain(fade).chain(sample).min();
         let command = playback.next_command(wake, deadline, stream, video_visible);
         if reporter.is_closed() {
             if let Ok(Some(command)) = command {

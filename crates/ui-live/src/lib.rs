@@ -543,6 +543,25 @@ impl LiveView {
         self.control_menu.close().is_some()
     }
 
+    pub fn audio_cover(&self) -> Option<gpui_kit::Div> {
+        self.info
+            .as_ref()?
+            .cover
+            .as_ref()
+            .map(|url| ui_kit::ui::cover(Some(url), gpui_kit::ObjectFit::Cover))
+    }
+
+    pub fn close_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audio_only = false;
+        self.request(true, 0, window, cx);
+    }
+
+    pub fn audio_meter(&self) -> Option<media_core::playback::OutputGate> {
+        let active = self.active()?;
+        (self.audio_only && !active.paused && active.status.phase == Phase::Playing)
+            .then(|| active.player.output_gate())
+    }
+
     pub fn background_audio(&self) -> Option<BackgroundAudio> {
         if !self.audio_only || self.player_window.in_pip() {
             return None;
@@ -561,6 +580,11 @@ impl LiveView {
             _ => return None,
         };
         Some(BackgroundAudio {
+            rate: None,
+            volume: self.player_volume().level,
+            timeline: None,
+            next: false,
+            restore: true,
             title: self.title(),
             status,
             toggle: self.mini_player_toggle(),
@@ -584,12 +608,15 @@ impl LiveView {
         }
     }
 
-    fn set_audio_only(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_audio_only(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.audio_only == enabled {
             return;
         }
         if enabled && self.is_theater(window) {
             self.toggle_theater(window, cx);
+        }
+        if enabled {
+            self.theater = false;
         }
         if enabled && self.is_player_fullscreen(window) {
             self.toggle_fullscreen(window, cx);
@@ -693,6 +720,9 @@ impl LiveView {
                     .update_menu_controls(|controls| controls.muted = level == 0);
             }
             self.player_window.refresh(cx);
+            if self.audio_only {
+                cx.notify();
+            }
         }
         if let Some(level) = change.committed {
             cx.emit(MediaChange::Volume(level));

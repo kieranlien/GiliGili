@@ -142,7 +142,7 @@ impl DetailView {
             .ghost()
             .label(label)
             .accessibility_label(format!("画面比例 · {label}"))
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomCenter, move |mut menu, _, _| {
                 for (fit, label) in FITS {
                     let view = view.clone();
                     menu = menu.item(PopupMenuItem::new(label).checked(video.fit == fit).on_click(
@@ -182,11 +182,10 @@ impl DetailView {
     }
 
     pub(super) fn end_behavior(&self) -> Option<EndBehavior> {
-        let configured = if self.media.audio_only {
-            Some(self.media_prefs.audio_end)
-        } else {
-            self.options.end_behavior
-        };
+        let configured = self
+            .options
+            .end_behavior
+            .or_else(|| self.media.audio_only.then_some(self.media_prefs.audio_end));
         match self.repeat_current {
             Some(true) => Some(EndBehavior::RepeatCurrent),
             Some(false) if configured == Some(EndBehavior::RepeatCurrent) => None,
@@ -194,7 +193,7 @@ impl DetailView {
         }
     }
 
-    pub(super) fn repeating(&self) -> bool {
+    pub fn repeating(&self) -> bool {
         self.end_behavior() == Some(EndBehavior::RepeatCurrent)
     }
 
@@ -212,7 +211,7 @@ impl DetailView {
         }
     }
 
-    pub(super) fn toggle_repeat(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_repeat(&mut self, cx: &mut Context<Self>) {
         self.repeat_current = Some(!self.repeating());
         #[cfg(target_os = "macos")]
         self.sync_repeat_menu();

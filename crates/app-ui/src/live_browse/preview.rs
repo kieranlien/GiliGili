@@ -328,6 +328,7 @@ mod tests {
                 quality.code(),
                 vec![],
                 Media {
+                    volume: None,
                     referer: "https://live.bilibili.com/1".into(),
                     candidates: ["https://primary.example/live", "https://mirror.example/live"]
                         .map(|url| MediaCandidate { url: url.into(), audio: None })

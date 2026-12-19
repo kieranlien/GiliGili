@@ -38,6 +38,7 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
     let (player, mut updates) = backend
         .start(
             Source::Online(Media {
+                volume: None,
                 candidates: vec![MediaCandidate {
                     url: format!("{url}/video.y4m"),
                     audio: Some(Arc::new(AudioCandidates {

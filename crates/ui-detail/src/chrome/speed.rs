@@ -18,7 +18,7 @@ use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
 use ui_core::services::CurrentSettings;
 use ui_kit::ui::{
-    player::vod,
+    player::{vod, current_rate_label},
     tabular_numbers,
     tick_slider::{TickSlider, TickSliderEvent},
 };
@@ -105,7 +105,7 @@ impl DetailView {
             )
     }
 
-    pub(super) fn speed_options(&self, cx: &Context<Self>) -> Div {
+    pub fn speed_options(&self, cx: &Context<Self>) -> Div {
         let selected = self.video_options().rate;
         if let Some(picker) = &self.keyboard_picker {
             return picker.rows(
@@ -244,13 +244,5 @@ impl DetailView {
             self.set_shortcut_rate(NORMAL_RATE, cx);
             self.show_controls(window, cx);
         }
-    }
-}
-
-fn current_rate_label(rate: u16) -> String {
-    if rate == NORMAL_RATE {
-        "1.0×".into()
-    } else {
-        rate_label(rate)
     }
 }

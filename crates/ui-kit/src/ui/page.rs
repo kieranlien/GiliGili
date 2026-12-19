@@ -581,10 +581,11 @@ impl RenderOnce for ListPlaybackButton {
             let play = self.play;
             options
                 .aria_expanded(expanded)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, window, _| {
                     let width = PLAY_WIDTH.to_pixels(window.rem_size())
                         + CONTROL_HEIGHT.to_pixels(window.rem_size());
                     [
+                        (ListAction::Audio, "仅听音频", "iconoir/sound-high.svg"),
                         (ListAction::Continue, "继续播放", "iconoir/list-video.svg"),
                         (ListAction::Reverse, "倒序播放", "iconoir/sort-descending.svg"),
                     ]

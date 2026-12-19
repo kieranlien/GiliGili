@@ -210,6 +210,7 @@ mod tests {
     #[test]
     fn quick_look_keeps_audio_and_falls_back_below_720p() {
         let mut catalog = StreamCatalog {
+            volume: None,
             video: [
                 VideoQuality::P1080,
                 VideoQuality::P480,

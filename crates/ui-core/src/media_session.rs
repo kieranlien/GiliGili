@@ -591,19 +591,17 @@ impl Track {
         {
             playback.update(&status.phase);
         }
-        let target =
-            if self.suspended.is_some() || !matches!(status.phase, Phase::Playing | Phase::Buffering) {
-                None
-            } else if is_wayland(cx) {
-                video_window
-                    .filter(|_| {
-                        matches!(self.mode, Mode::Video | Mode::Live { audio_only: false })
-                            && status.display_size.is_some()
-                    })
-                    .map(IdleSleepTarget::Window)
-            } else {
-                Some(IdleSleepTarget::System)
-            };
+        let target = if self.suspended.is_some()
+            || !matches!(status.phase, Phase::Playing | Phase::Buffering)
+        {
+            None
+        } else if is_wayland(cx) && matches!(self.mode, Mode::Video | Mode::Live { audio_only: false }) {
+            video_window
+                .filter(|_| status.display_size.is_some())
+                .map(IdleSleepTarget::Window)
+        } else {
+            Some(IdleSleepTarget::System)
+        };
         if self.idle_sleep_inhibition.as_ref().map(|active| active.target) != target {
             self.idle_sleep_inhibition = target.map(|target| IdleSleepInhibition::start(target, cx));
         }

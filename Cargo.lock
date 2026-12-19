@@ -4967,6 +4967,7 @@ version = "0.1.21"
 dependencies = [
  "async-channel",
  "async-io",
+ "fastrand",
  "futures-util",
  "gpui_video_frame",
  "serde",

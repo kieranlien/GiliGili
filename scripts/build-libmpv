@@ -170,7 +170,7 @@ build dav1d --default-library=static -Denable_tools=false -Denable_tests=false
         --enable-decoder=mjpeg,mjpegb,png,apng,webp,bmp,gif,tiff,jpeg2000 \
         --enable-parsers --enable-hwaccels \
         --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vvc_mp4toannexb,av1_frame_merge,vp9_superframe_split \
-        --enable-filter=aresample,aformat,anull,atempo,volume,pan,amix,atrim,asetpts,asetrate,alimiter,loudnorm,equalizer \
+        --enable-filter=astats,aresample,aformat,anull,atempo,volume,pan,amix,atrim,asetpts,asetrate,alimiter,loudnorm,equalizer \
         --enable-filter=scale,format,null,crop,transpose,hflip,vflip,yadif,bwdif,fps,setpts,trim,colorspace,tonemap,hwdownload,hwupload \
         --enable-encoder=png,mjpeg --enable-muxer=image2 "${ffmpeg[@]}"
     make -j"$jobs" install

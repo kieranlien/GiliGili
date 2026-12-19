@@ -287,6 +287,7 @@ impl DetailView {
                 player.send(Command::SetPaused(false));
             }
         } else if self.options.pause_hidden
+            && !self.media.audio_only
             && !self.paused_while_hidden
             && matches!(status.phase, Phase::Playing | Phase::Buffering)
         {

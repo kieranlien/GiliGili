@@ -20,6 +20,7 @@ pub enum Source {
 
 #[derive(Clone)]
 pub struct Media {
+    pub volume: Option<TrackVolume>,
     pub candidates: Vec<MediaCandidate>,
     pub referer: String,
 }

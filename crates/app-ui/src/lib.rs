@@ -229,6 +229,7 @@ struct MainView {
     swipe_cue: Entity<SwipeCue>,
     scale_feedback: Entity<ui::feedback::Feedback>,
     background_playback: Option<BackgroundPlayback>,
+    audio_panel: Option<background_playback::AudioPanel>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
     live_preview: Option<live_browse::LivePreview>,
@@ -347,6 +348,12 @@ impl MainView {
             }
         });
         let timer = shutdown::init(window, cx);
+        cx.observe(&timer, |view, _, cx| {
+            if view.background_playback.is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         let shutdown_events = cx.subscribe(&timer, |view, timer, event: &shutdown::Expired, cx| {
             view.on_shutdown(timer, event, cx);
         });
@@ -481,6 +488,7 @@ impl MainView {
             account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            opening_external_target: false,
             page_fade: Default::default(),
             theater_view: None,
             playback_return: navigation::PlaybackReturn::default(),
@@ -488,7 +496,7 @@ impl MainView {
             swipe_cue: cx.new(|_| SwipeCue::default()),
             scale_feedback: cx.new(|_| ui::feedback::Feedback::default()),
             background_playback: None,
-            opening_external_target: false,
+            audio_panel: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
             live_preview: None,
@@ -1133,6 +1141,7 @@ impl MainView {
             playback.playlist().current().playback_link(playback.from_beginning()),
             VideoOpen {
                 playlist: Some(playback.playlist().clone()),
+                audio_only: playback.audio_only,
                 play_now: true,
                 ..Default::default()
             },
@@ -1240,6 +1249,7 @@ impl MainView {
                 }
             }
         });
+        let mut last_audio = live.read(cx).background_audio();
         let mut last_title = live.read(cx).playback_title();
         let mut last_chat = live.read(cx).expanded_chat_state(window);
         let mut last_pinned = live.read(cx).player_pinned();
@@ -1257,10 +1267,10 @@ impl MainView {
                     last_pinned = pinned;
                     cx.notify();
                 }
-            } else if let Some(background) = &mut owner.background_playback
-                && matches!(&background.route, Route::Live { view, .. } if *view == live)
-                && background.sync_audio(cx)
-            {
+            }
+            let audio = live.read(cx).background_audio();
+            if audio != last_audio || audio.is_some() && owner.audio_panel.is_some() {
+                last_audio = audio;
                 cx.notify();
             }
         });
@@ -1471,6 +1481,7 @@ impl MainView {
                 ),
             }
         });
+        let mut last_audio = detail.read(cx).background_audio();
         let mut last_title = detail.read(cx).playback_title();
         let presentation = cx.observe_in(&detail, window, move |owner, detail, window, cx| {
             if matches!(owner.history.current(), Route::Detail { view, .. } if *view == detail) {
@@ -1491,9 +1502,12 @@ impl MainView {
                 if !detail.read(cx).has_external_presentation() {
                     owner.stop_background_playback(Some(window), cx);
                     cx.notify();
-                } else if background.sync_audio(cx) {
-                    cx.notify();
                 }
+            }
+            let audio = detail.read(cx).background_audio();
+            if audio != last_audio || audio.is_some() && owner.audio_panel.is_some() {
+                last_audio = audio;
+                cx.notify();
             }
         });
         Route::Detail {
@@ -2199,6 +2213,19 @@ impl Render for MainView {
         if bottom_navigation {
             height = (height - navigation::chrome::BOTTOM_HEIGHT * scale).max(1.);
         }
+        let audio = self
+            .playback_route()
+            .and_then(|route| BackgroundPlayback::read_audio(route, cx));
+        if self.audio_panel == Some(background_playback::AudioPanel::Badge)
+            && self.timer.read(cx).remaining_label().is_none()
+        {
+            self.audio_panel = None;
+        }
+        if audio.is_some() {
+            height = (height - background_playback::AUDIO_HEIGHT).max(1.);
+        } else {
+            self.audio_panel = None;
+        }
         let mini_player = self.mini_player([width, height], window, cx);
         let preview = self
             .current_settings_visit()
@@ -2479,7 +2506,10 @@ impl Render for MainView {
                     view.cover_press.take();
                     view.stop_card_previews(Some(window), cx);
                 }))
-                .capture_key_down(cx.listener(|view, _, _, cx| view.clear_guide(cx)))
+                .capture_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    view.clear_guide(cx);
+                    view.background_audio_key(event, window, cx);
+                }))
                 .capture_key_up(cx.listener(Self::guide_key_up))
                 .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, window, cx| {
                     view.guide_modifiers(event.modifiers, window, cx);
@@ -2623,7 +2653,7 @@ impl Render for MainView {
                             .child(status.clone())
                     }))
                     .child(content)
-                    .children(self.audio_bar(palette, cx))
+                    .children(audio.and_then(|audio| self.audio_bar(audio, width, palette, window, cx)))
                     .children(mini_player),
             ))
             .children(bar)
@@ -2795,6 +2825,7 @@ fn run_with<B: Backend + 'static>(
         gallery::bind_keys(cx);
         #[cfg(target_os = "macos")]
         let session = session.filter(|_| activations.is_empty());
+        let opening_external_target = !activations.is_empty();
         let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
         let (presented, first_draw) = async_channel::bounded(1);
@@ -2826,7 +2857,6 @@ fn run_with<B: Backend + 'static>(
             }
             if background {
                 return;
-        let opening_external_target = !activations.is_empty();
             }
             cx.update(|cx| {
                 desktop::Desktop::listen(activations, cx);

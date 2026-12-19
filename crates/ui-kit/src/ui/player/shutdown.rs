@@ -2,8 +2,12 @@ use std::time::Duration;
 
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FontWeight, Window,
-    base::input::InputState,
-    component::{Icon, Sizable, button::Button, input::Input},
+    base::input::{InputEvent, InputState},
+    component::{
+        Icon, Sizable,
+        button::{Button, ButtonVariants},
+        input::Input,
+    },
     div,
     prelude::*,
     px, rgb,
@@ -26,14 +30,26 @@ pub struct Timer {
 impl EventEmitter<Expired> for Timer {}
 
 pub fn init(window: &mut Window, cx: &mut App) -> Entity<Timer> {
-    cx.new(|cx| Timer {
-        state: State::Idle,
-        action: Action::Pause,
-        wait: false,
-        live: false,
-        palette: Palette::LIGHT,
-        custom: cx.new(|cx| InputState::new(window, cx).placeholder("例如 20 或 00:20:00")),
-        error: None,
+    cx.new(|cx| {
+        let custom = cx.new(|cx| InputState::new(window, cx).placeholder("分钟数或 00:20:00"));
+        cx.subscribe(&custom, |timer: &mut Timer, _, event, cx| match event {
+            InputEvent::PressEnter { .. } => timer.start_custom(cx),
+            InputEvent::Change if timer.error.is_some() => {
+                timer.error = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        Timer {
+            state: State::Idle,
+            action: Action::Pause,
+            wait: false,
+            live: false,
+            palette: Palette::LIGHT,
+            custom,
+            error: None,
+        }
     })
 }
 
@@ -81,6 +97,14 @@ impl Timer {
             State::Idle => "定时关闭".into(),
             State::Counting { deadline, .. } => format!("定时 {}", remaining(deadline)),
             State::Waiting(_) => "等待本集结束".into(),
+        }
+    }
+
+    pub fn remaining_label(&self) -> Option<String> {
+        match self.state {
+            State::Idle => None,
+            State::Counting { deadline, .. } => Some(remaining(deadline)),
+            State::Waiting(_) => Some("本集后停".into()),
         }
     }
 
@@ -136,7 +160,7 @@ impl Timer {
         if let Some(duration) = custom_duration(value.trim()) {
             self.start(duration, cx);
         } else {
-            self.error = Some("请输入分钟数或 HH:MM:SS，时长须大于零且不超过 24 小时。");
+            self.error = Some("请输入有效时长，最长 24 小时。");
             cx.notify();
         }
     }
@@ -145,89 +169,123 @@ impl Timer {
 impl Render for Timer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let off = matches!(self.state, State::Idle);
+        let row = || div().flex().items_center().justify_between().gap_2();
+        let preset = |label: &'static str, selected: bool| {
+            Button::new(label)
+                .label(label)
+                .small()
+                .ghost()
+                .flex_1()
+                .px_0()
+                .toggled(selected)
+                .when(selected, |b| b.custom(ui::page::soft_accent_colors(palette, cx)))
+                .when(!selected, |b| b.bg(rgb(palette.ink).opacity(0.05)))
+        };
+        let cancel = cx.listener(|timer, _, _, cx| timer.cancel(cx));
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
-            .bg(rgb(palette.surface))
+            .text_sm()
             .text_color(rgb(palette.ink))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.label()))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children([(Action::Pause, "暂停播放"), (Action::Quit, "关闭应用")].map(
-                        |(action, label)| {
-                            ui::button(label, label, self.action == action).on_click(cx.listener(
-                                move |timer, _, _, cx| {
-                                    timer.action = action;
-                                    if let State::Waiting(current) = &mut timer.state {
-                                        *current = action;
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                        },
-                    ))
-                    .when(!self.live, |row| {
-                        row.child(ui::button("sleep-finish", "到时等本集播完", self.wait).on_click(
-                            cx.listener(|timer, _, _, cx| {
-                                timer.wait = !timer.wait;
-                                cx.notify();
-                            }),
-                        ))
+                row()
+                    .h(px(26.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("定时关闭"))
+                    .when_some(self.remaining_label(), |r, label| {
+                        r.child(
+                            row()
+                                .font_features(ui::tabular_numbers())
+                                .text_color(rgb(palette.accent))
+                                .child(label)
+                                .child(
+                                    Button::new("sleep-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label("取消")
+                                        .on_click(cancel),
+                                ),
+                        )
                     }),
             )
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        ui::button("sleep-cancel", if off { "关闭" } else { "取消定时" }, off)
-                            .on_click(cx.listener(|timer, _, _, cx| timer.cancel(cx))),
-                    )
-                    .when(!self.live, |row| {
-                        row.child(
-                            ui::button(
-                                "sleep-until-end",
-                                "播完本集",
-                                matches!(self.state, State::Waiting(_)),
-                            )
-                            .on_click(cx.listener(|timer, _, _, cx| {
-                                timer.wait_for_end(timer.action, cx);
-                            })),
-                        )
-                    })
-                    .children([15_u64, 30, 60].map(|minutes| {
-                        ui::button(("sleep-preset", minutes), &format!("{minutes} 分钟"), false)
-                            .on_click(cx.listener(move |timer, _, _, cx| {
-                                timer.start(Duration::from_mins(minutes), cx);
-                            }))
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .child(
                         div()
-                            .w(px(195.))
-                            .child(Input::new(&self.custom).accessibility_id("sleep-duration")),
+                            .flex()
+                            .gap_1()
+                            .child(
+                                preset("关闭", matches!(self.state, State::Idle))
+                                    .on_click(cx.listener(|timer, _, _, cx| timer.cancel(cx))),
+                            )
+                            .when(!self.live, |r| {
+                                r.child(preset("播完本集", self.waiting_for_end()).on_click(
+                                    cx.listener(|timer, _, _, cx| timer.wait_for_end(timer.action, cx)),
+                                ))
+                            }),
+                    )
+                    .child(div().flex().gap_1().children(
+                        [(15, "15 分钟"), (30, "30 分钟"), (60, "60 分钟")].map(|(minutes, label)| {
+                            preset(label, false).on_click(cx.listener(move |timer, _, _, cx| {
+                                timer.start(Duration::from_mins(minutes), cx)
+                            }))
+                        }),
+                    )),
+            )
+            .child(
+                row()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(palette.panel_border())
+                    .child("到时操作")
+                    .child(ui::settings::segmented_control(
+                        "sleep-action",
+                        ["暂停播放", "关闭应用"],
+                        Some(usize::from(self.action == Action::Quit)),
+                        false,
+                        cx.listener(|timer, &index, _, cx| {
+                            timer.action = if index == 0 { Action::Pause } else { Action::Quit };
+                            if let State::Waiting(current) = &mut timer.state {
+                                *current = timer.action;
+                            }
+                            cx.notify();
+                        }),
+                        cx,
+                    )),
+            )
+            .when(!self.live, |panel| {
+                panel.child(
+                    row().child("到时等本集播完").child(
+                        ui::settings::settings_switch("sleep-finish", "到时等本集播完", self.wait, cx)
+                            .on_change(cx.listener(|timer, &checked, _, cx| {
+                                timer.wait = checked;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.custom).small().accessibility_id("sleep-duration")),
                     )
                     .child(
-                        ui::button("sleep-start-custom", "开始自定义计时", false)
+                        Button::new("sleep-start-custom")
+                            .small()
+                            .custom(ui::page::soft_accent_colors(palette, cx))
+                            .label("开始")
                             .on_click(cx.listener(|timer, _, _, cx| timer.start_custom(cx))),
                     ),
             )
             .children(
                 self.error
-                    .map(|error| div().text_sm().text_color(rgb(palette.accent)).child(error)),
+                    .map(|message| div().text_xs().text_color(rgb(palette.accent)).child(message)),
             )
     }
 }

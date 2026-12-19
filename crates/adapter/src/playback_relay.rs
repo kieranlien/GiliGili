@@ -464,6 +464,7 @@ mod tests {
     fn fixture(paths: &[&str]) -> (Relay, TcpListener) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let media = Media {
+            volume: None,
             candidates: paths
                 .iter()
                 .map(|path| MediaCandidate {

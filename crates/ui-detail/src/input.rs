@@ -73,7 +73,7 @@ fn dismiss_action(
 impl PlayerPane {
     fn permits_playback_shortcut(self, shortcut: Shortcut, in_theater: bool) -> bool {
         self == Self::Player
-            || matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute)
+            || matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute | Shortcut::AudioOnly)
             || self == Self::Sidebar && in_theater && shortcut == Shortcut::Theater
     }
 
@@ -298,6 +298,15 @@ impl DetailView {
         }
     }
 
+    pub fn rate_shortcut(&mut self, shortcut: Shortcut, cx: &mut Context<Self>) {
+        match shortcut {
+            Shortcut::RateDown => self.step_rate(Direction::Backward, cx),
+            Shortcut::RateUp => self.step_rate(Direction::Forward, cx),
+            Shortcut::RateNormal => self.set_shortcut_rate(NORMAL_RATE, cx),
+            _ => {}
+        }
+    }
+
     pub(super) fn playback_key(
         &mut self,
         shortcut: Shortcut,
@@ -340,9 +349,9 @@ impl DetailView {
                     _ => {}
                 }
             }
-            Shortcut::RateDown => self.step_rate(Direction::Backward, cx),
-            Shortcut::RateUp => self.step_rate(Direction::Forward, cx),
-            Shortcut::RateNormal => self.set_shortcut_rate(NORMAL_RATE, cx),
+            Shortcut::RateDown | Shortcut::RateUp | Shortcut::RateNormal => {
+                self.rate_shortcut(shortcut, cx)
+            }
             Shortcut::Danmaku if fullscreen => cx.emit(DanmakuPreferences::ToggleWithHint),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
             Shortcut::Mute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
@@ -352,6 +361,7 @@ impl DetailView {
                 self.open_keyboard_quality(window, cx);
             }
             Shortcut::Rotate if !self.media.audio_only => self.rotate_clockwise(cx),
+            Shortcut::AudioOnly => self.toggle_audio_only(window, cx),
             Shortcut::Repeat => self.toggle_repeat(cx),
             Shortcut::Stats if matches!(self.playback, Playback::Active { .. }) => {
                 self.toggle_stats(window, cx);
@@ -828,6 +838,7 @@ impl DetailView {
         match shortcut {
             Shortcut::PlayPause => self.playback_available(),
             Shortcut::Fullscreen | Shortcut::Rotate => !self.media.audio_only,
+            Shortcut::AudioOnly => self.can_toggle_audio(),
             Shortcut::Screenshot => !self.media.audio_only && self.frame.read(cx).current.is_some(),
             Shortcut::Quality => self.keyboard_quality_available(window),
             Shortcut::Theater => self.theater_available(window),

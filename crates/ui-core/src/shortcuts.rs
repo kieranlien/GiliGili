@@ -41,6 +41,7 @@ pub enum Shortcut {
     Quality,
     Rotate,
     Repeat,
+    AudioOnly,
     Stats,
     CopyTimeLink,
     Lock,
@@ -141,6 +142,7 @@ const PLAYBACK: &[ShortcutSpec] = &[
     (Shortcut::RateDown, "降低倍速", &[","]),
     (Shortcut::RateUp, "提高倍速", &["."]),
     (Shortcut::RateNormal, "恢复 1 倍速", &["z"]),
+    (Shortcut::AudioOnly, "仅播放音频／恢复画面", &["a"]),
     (Shortcut::Repeat, "切换单集循环", &["shift-l"]),
 ];
 

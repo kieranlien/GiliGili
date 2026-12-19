@@ -190,6 +190,7 @@ pub struct QualityOption<'a> {
 }
 
 pub struct StreamCatalog {
+    pub volume: Option<media_core::source::TrackVolume>,
     pub video: Vec<VideoTrack>,
     pub audio: Vec<AudioTrack>,
     pub translations: Vec<TranslationLanguage>,
@@ -469,7 +470,11 @@ impl StreamCatalog {
                 audio: audio.as_ref().filter(|_| separate_audio).cloned(),
             }));
         }
-        Media { candidates, referer: self.referer.clone() }
+        Media {
+            volume: self.volume.clone(),
+            candidates,
+            referer: self.referer.clone(),
+        }
     }
 
     pub fn cdn_hosts(&self, selection: Selection) -> Vec<String> {
@@ -614,6 +619,7 @@ mod tests {
     #[test]
     fn an_authorized_track_overrides_the_same_advertised_format() {
         let mut catalog = StreamCatalog {
+            volume: None,
             video: vec![],
             audio: vec![],
             translations: vec![],
@@ -691,6 +697,7 @@ mod tests {
     #[test]
     fn default_audio_chooses_the_best_available_track() {
         let mut catalog = StreamCatalog {
+            volume: None,
             video: vec![],
             audio: [
                 AudioQuality::Kbps192.code(),
@@ -757,6 +764,7 @@ mod tests {
     #[test]
     fn automatic_selects_highest_quality_with_preferred_codec() {
         let catalog = StreamCatalog {
+            volume: None,
             video: [
                 (80, Some(Codec::Hevc)),
                 (116, Some(Codec::Avc)),

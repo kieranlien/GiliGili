@@ -109,7 +109,6 @@ impl Render for DetailView {
         if self.control_menu.active() == Some(super::chrome::ControlPanel::Episodes)
             && (mode.is_some()
                 || self.has_sidebar_column(cx)
-                || self.media.audio_only
                 || self.player_sidebar_episode_tab().is_none())
         {
             self.close_control_panel();
@@ -221,8 +220,8 @@ impl DetailView {
             (PlayerLayout::Expanded(layout), None)
         } else {
             let ColumnWidths { main: width, sidebar } = self.video_columns(shell);
-            let height = if self.media.audio_only {
-                player::AUDIO_HEIGHT
+            let height = if self.audio_status().is_some() {
+                0.
             } else {
                 (width / player::ASPECT_RATIO).min(self.inline_stage_height_limit())
             };
@@ -263,7 +262,10 @@ impl DetailView {
             self.ensure_recommendations(access, cx);
         }
         let page_scroll_frame = self.page_scroll_latch.frame();
-        let stage = self.page_stage(layout, window, cx);
+        let stage = self
+            .audio_status()
+            .is_none()
+            .then(|| self.page_stage(layout, window, cx));
         let (lower_content, show_scroll_mini_player, width_hud) =
             self.page_lower_content(layout, has_related, &page_scroll_frame, window, cx);
         let (below_player, beside_player) = if let Some(width) = layout.sidebar_width {
@@ -286,7 +288,7 @@ impl DetailView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(stage)
+                    .children(stage)
                     .child(summary),
             )
             .child(
@@ -313,7 +315,7 @@ impl DetailView {
             .children(width_hud)
             .when(pushed_sidebar.is_some(), |left| left.flex_none().w(px(stage_width)))
             .children(
-                show_scroll_mini_player
+                (show_scroll_mini_player && !self.media.audio_only)
                     .then(|| {
                         self.render_scroll_mini_player(stage_width, layout.shell.scale(), window, cx)
                     })
@@ -440,12 +442,10 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let [stage_width, _] = layout.player.stage();
-        let player = self.player(layout.player, window, cx);
-        let player = if let Some(layout) = layout.theater() {
-            self.expanded_stage(layout, player, window, cx).into_any_element()
-        } else {
-            player
-        };
+        let player = self
+            .audio_status()
+            .is_none()
+            .then(|| self.page_stage(layout, window, cx));
         root.child(
             self.player_pane(window, cx)
                 .w(px(stage_width))
@@ -454,7 +454,7 @@ impl DetailView {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(player)
+                .children(player)
                 .child(summary),
         )
         .map(|content| ui::scroll_area(&self.scroll, content))
@@ -669,10 +669,9 @@ impl DetailView {
 
     fn video_columns(&self, shell: PlaybackShell) -> ColumnWidths {
         let stacked = self.playback_kind().is_local_file()
-            || self.media.audio_only
             || self.playback_kind().is_offline() && !self.cached_has_lists();
         let sidebar = (!stacked).then_some(InlineSidebar::Video);
-        if self.media.audio_only {
+        if self.audio_status().is_some() {
             shell.column_widths(self.content_width, sidebar, self.sidebar_width)
         } else {
             let stage_limit = self.inline_stage_height_limit() * player::ASPECT_RATIO;

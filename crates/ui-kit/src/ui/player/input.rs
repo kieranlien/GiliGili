@@ -13,7 +13,7 @@ use ui_core::shortcuts::{PLAYBACK_SPACE, Shortcut, ShortcutBindings, release_key
 use super::volume::STEP;
 
 const POPOVER_CONTENT: &str = "PopoverContent";
-pub(super) const CONTROL_POPOVER: &str = "PlayerControlPopover";
+pub const CONTROL_POPOVER: &str = "PlayerControlPopover";
 
 pub const X11_RELEASE_DELAY: Duration = Duration::from_millis(20);
 

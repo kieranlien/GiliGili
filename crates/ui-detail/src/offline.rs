@@ -20,7 +20,7 @@ use app_core::{
 use gpui_kit::{
     App, Context, Div, ElementId, Entity, FocusHandle, FontWeight, Subscription, Task, Window,
     component::{
-        Disableable, Sizable,
+        Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -317,17 +317,19 @@ impl DetailView {
         let Some(previous) = cached.current_row() else {
             return false;
         };
-        let entries = cached
-            .completed
-            .iter()
-            .map(|row| cached.playlist.entries()[row.index].clone())
-            .collect();
-        let Some(playlist) = Playlist::new(entries, previous, cached.playlist.order()) else {
-            return false;
-        };
-        cached.playlist = playlist;
-        for (index, row) in cached.completed.iter_mut().enumerate() {
-            row.index = index;
+        if cached.completed.len() != cached.playlist.entries().len() {
+            let entries = cached
+                .completed
+                .iter()
+                .map(|row| cached.playlist.entries()[row.index].clone())
+                .collect();
+            let Some(playlist) = Playlist::new(entries, previous, cached.playlist.order()) else {
+                return false;
+            };
+            cached.playlist = playlist;
+            for (index, row) in cached.completed.iter_mut().enumerate() {
+                row.index = index;
+            }
         }
         if cached
             .playlist
@@ -465,14 +467,10 @@ impl DetailView {
                                     (!entry.episode.title.trim().is_empty()
                                         && entry.episode.title != entry.episode.video_title
                                         && !entry.episode.video_title.trim().is_empty())
-                                    .then(|| self.information_caption(entry.episode.title.clone())),
+                                    .then(|| self.local_field("分集", entry.episode.title.clone())),
                                 )
-                                .children(specifications.map(|text| self.information_caption(text)))
-                                .children(
-                                    size.map(|text| {
-                                        self.information_caption(format!("缓存媒体 · {text}"))
-                                    }),
-                                )
+                                .children(specifications.map(|text| self.local_field("媒体规格", text)))
+                                .children(size.map(|text| self.local_field("缓存大小", text)))
                                 .child(
                                     self.local_field(
                                         "缓存目录",
@@ -487,26 +485,32 @@ impl DetailView {
                                 )),
                         )
                     }
-                    Some(LocalPanel::Clips) if has_clips => Some(self.local_panel("空降片段").child(
-                        flow().children(cached.info.clips.iter().enumerate().map(|(index, marker)| {
-                            let start = marker.start;
-                            ui::chip(
-                                ("cached-clip", index),
-                                format!(
-                                    "{} · {} 至 {}",
-                                    marker.title,
-                                    timestamp(start),
-                                    timestamp(marker.end)
-                                ),
-                                false,
-                                self.palette,
-                            )
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.seek_to(start);
-                                cx.notify();
-                            }))
-                        })),
-                    )),
+                    Some(LocalPanel::Clips) if has_clips => Some(
+                        details_drawer(self.palette)
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("空降片段"))
+                            .child(flow().children(cached.info.clips.iter().enumerate().map(
+                                |(index, marker)| {
+                                    let start = marker.start;
+                                    ui::chip(
+                                        ("cached-clip", index),
+                                        format!(
+                                            "{} · {} 至 {}",
+                                            marker.title,
+                                            timestamp(start),
+                                            timestamp(marker.end)
+                                        ),
+                                        false,
+                                        self.palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            view.seek_to(start);
+                                            cx.notify();
+                                        },
+                                    ))
+                                },
+                            ))),
+                    ),
                     _ => None,
                 }),
         )
@@ -624,6 +628,17 @@ impl DetailView {
         }));
     }
 
+    pub(super) fn expand_audio_details(&mut self) {
+        if self.mode.file_path().is_none() {
+            return;
+        }
+        let media = media_information(self.local_status());
+        if let Some(info) = self.mode.local_info_mut() {
+            info.video = media.video();
+            info.panel = Some(LocalPanel::Details);
+        }
+    }
+
     pub(super) fn file_information(&self, path: &Path, cx: &Context<Self>) -> Option<Div> {
         let info = self.mode.local_info()?;
         let media = media_information(self.local_status());
@@ -668,7 +683,12 @@ impl DetailView {
                                 path.display().to_string(),
                             ))
                             .children(size.map(|text| self.local_field("文件大小", text)))
-                            .children(media.video().map(|text| self.local_field("视频轨道", text)))
+                            .children(
+                                media
+                                    .video()
+                                    .or_else(|| info.video.clone())
+                                    .map(|text| self.local_field("视频轨道", text)),
+                            )
                             .children(media.audio().map(|text| self.local_field("音频轨道", text))),
                     )
                 }),
@@ -718,18 +738,42 @@ impl DetailView {
     }
 
     fn local_panel(&self, title: impl Into<gpui_kit::SharedString>) -> Div {
-        details_drawer(self.palette)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        details_drawer(self.palette).gap_0().p_0().child(
+            div()
+                .px_3()
+                .py_2()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
     }
 
     fn local_field(&self, label: &'static str, value: String) -> Div {
         div()
             .flex()
-            .flex_col()
-            .gap_1()
+            .items_start()
+            .gap_2()
             .min_w_0()
-            .child(div().text_xs().text_color(rgb(self.palette.muted)).child(label))
-            .child(div().text_sm().child(value))
+            .px_3()
+            .py(px(6.))
+            .text_sm()
+            .line_height(px(22.))
+            .border_t_1()
+            .border_color(self.palette.panel_border())
+            .child(
+                div()
+                    .w(px(76.))
+                    .flex_none()
+                    .text_color(rgb(self.palette.muted))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_features(ui::tabular_numbers())
+                    .child(value),
+            )
     }
 
     fn copy_field(
@@ -739,12 +783,12 @@ impl DetailView {
         action: &'static str,
         value: String,
     ) -> Div {
-        flow()
-            .justify_between()
-            .child(self.local_field(label, value.clone()).flex_1())
-            .child(ui::feedback::copy_button(id, action, value, |button| {
-                button.small().ghost().flex_none()
-            }))
+        self.local_field(label, value.clone()).child(
+            ui::feedback::copy_button(id, "复制", value, move |button| {
+                button.small().ghost().flex_none().h(px(22.)).w(px(84.)).tooltip(action)
+            })
+            .icon(Icon::empty().path("iconoir/copy.svg").size(px(14.))),
+        )
     }
 
     fn information_caption(&self, text: String) -> Div {
@@ -761,6 +805,7 @@ pub(super) struct LocalInfo {
     panel: Option<LocalPanel>,
     details: FocusHandle,
     clips: FocusHandle,
+    video: Option<String>,
     bytes: Option<u64>,
     measure: Option<Task<()>>,
 }
@@ -771,6 +816,7 @@ impl LocalInfo {
             panel: None,
             details: cx.focus_handle().tab_stop(true),
             clips: cx.focus_handle().tab_stop(true),
+            video: None,
             bytes: None,
             measure: None,
         }
