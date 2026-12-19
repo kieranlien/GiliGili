@@ -46,6 +46,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use url::Url;
 
+use app_core::CoverSize;
 use app_core::network::{NetworkFailure, NetworkPrefs};
 pub(crate) use app_core::{
     Collection, Episode, RequestError, SITE, VideoDetail, VideoPart, bili_image_host, https_url,
@@ -422,32 +423,26 @@ impl app_core::Assets for Api {
         self.fetch_cover(cover_url(url), 4 * 1024 * 1024)
     }
 
-    fn sized_cover(&self, url: &str, size: app_core::CoverSize) -> Result<Arc<[u8]>, RequestError> {
-        let exact = sized_cover_url(url, size.width.get(), size.height.get());
-        let standard = app_core::CoverSize::VIDEO;
+    fn sized_cover(&self, url: &str, size: CoverSize) -> Result<Arc<[u8]>, RequestError> {
+        let request = sized_cover_url(url, size);
         let limit = 4 * 1024 * 1024;
         if size.is_video()
-            && size.width < standard.width
+            && size.width < CoverSize::VIDEO.width
             && let Some(full) = cover_url(url)
+            && request.as_ref() != Some(&full)
             && bili_image_host(&full)
             && full.query().is_none()
             && network::public_url(&full)
         {
-            let cached = |url| {
-                let (generation, bytes) = self.cache.lookup(cache::key(Kind::Image, url, SITE));
-                bytes.filter(|data| data.len() as u64 <= limit && generation == self.cache.generation())
-            };
-            if let Some(bytes) = cached(&full) {
+            let (generation, bytes) = self.cache.lookup(cache::key(Kind::Image, &full, SITE));
+            if let Some(bytes) = bytes
+                && bytes.len() as u64 <= limit
+                && generation == self.cache.generation()
+            {
                 return Ok(bytes);
             }
-            if size.width.get() >= standard.width.get() * 9 / 10 {
-                if let Some(bytes) = exact.as_ref().and_then(cached) {
-                    return Ok(bytes);
-                }
-                return self.fetch_cover(Some(full), limit);
-            }
         }
-        self.fetch_cover(exact, limit)
+        self.fetch_cover(request, limit)
     }
 
     fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Arc<[u8]>, RequestError> {
@@ -823,11 +818,38 @@ fn canonical_bvid(bvid: &str) -> Option<Bvid> {
 }
 
 fn cover_url(url: &str) -> Option<Url> {
-    let size = app_core::CoverSize::VIDEO;
-    sized_cover_url(url, size.width.get(), size.height.get())
+    sized_cover_url(url, CoverSize::VIDEO)
 }
 
-fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
+fn cover_dimensions(size: CoverSize) -> (u16, u16) {
+    const VIDEO_WIDTHS: &[u16] = &[
+        96, 112, 128, 144, 160, 176, 192, 224, 256, 288, 320, 384, 448, 512, 576, 640, 704, 768, 864,
+        960, 1088, 1216, 1360, 1536,
+    ];
+    const POSTER_WIDTHS: &[u16] = &[
+        96, 108, 120, 144, 168, 192, 216, 240, 288, 336, 360, 432, 504, 576, 648, 720, 816, 912, 1020,
+        1152, 1296, 1440, 1536,
+    ];
+    let (width, height) = (size.width.get(), size.height.get());
+    if width < 96 {
+        return (width, height);
+    }
+    let (widths, x, y) = if size.is_video() {
+        (VIDEO_WIDTHS, 16, 9)
+    } else if (u32::from(width) * 4).abs_diff(u32::from(height) * 3) <= 5 {
+        (POSTER_WIDTHS, 3, 4)
+    } else {
+        return (width, height);
+    };
+    widths
+        .iter()
+        .map(|&w| (w, w / x * y))
+        .find(|&(w, h)| w >= width && h >= height)
+        .unwrap_or((width, height))
+}
+
+fn sized_cover_url(url: &str, size: CoverSize) -> Option<Url> {
+    let (width, height) = cover_dimensions(size);
     Some(resize_cover_url(image_url(url)?, &format!("{width}w_{height}h_1c")))
 }
 
@@ -908,8 +930,8 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
 #[cfg(test)]
 mod tests {
     use super::{
-        Detail, Envelope, HttpError, RequestError, canonical_bvid, http_error, links::VideoLink,
-        original_image_url, sized_cover_url,
+        CoverSize, Detail, Envelope, HttpError, RequestError, canonical_bvid, http_error,
+        links::VideoLink, original_image_url, sized_cover_url,
     };
 
     #[test]
@@ -1024,11 +1046,34 @@ mod tests {
         }
     }
 
+    fn cover_size(width: u16, height: u16) -> CoverSize {
+        CoverSize {
+            width: width.try_into().unwrap(),
+            height: height.try_into().unwrap(),
+        }
+    }
+
+    #[test]
+    fn nearby_cover_sizes_share_cdn_requests_without_changing_crops() {
+        let cover = "//i0.hdslb.com/cover.jpg";
+        let request = |width, height| sized_cover_url(cover, cover_size(width, height)).unwrap();
+        for (width, height) in [(384, 512), (398, 529), (423, 564), (432, 576)] {
+            assert_eq!(request(width, height).path(), "/cover.jpg@432w_576h_1c.webp");
+        }
+        assert_ne!(request(433, 577), request(432, 576));
+        assert_eq!(request(433, 244), request(434, 244));
+        assert_eq!(request(192, 109), request(193, 109));
+        assert_eq!(request(575, 323), request(576, 324));
+        assert_eq!(request(612, 345), request(640, 360));
+        assert_eq!(request(384, 384).path(), "/cover.jpg@384w_384h_1c.webp");
+        assert_eq!(request(384, 480).path(), "/cover.jpg@384w_480h_1c.webp");
+    }
+
     #[test]
     fn display_sizes_replace_prior_cover_crops_without_rewriting_other_transforms() {
         let cover = "//i0.hdslb.com/cover.jpg@300w_400h_1c.webp";
         assert_eq!(
-            sized_cover_url(cover, 240, 320).unwrap().as_str(),
+            sized_cover_url(cover, cover_size(240, 320)).unwrap().as_str(),
             "https://i0.hdslb.com/cover.jpg@240w_320h_1c.webp"
         );
         for url in [
@@ -1036,7 +1081,7 @@ mod tests {
             "https://example.com/cover.jpg@300w_400h_1c.webp",
             "https://i0.hdslb.com/cover.jpg@other.webp",
         ] {
-            assert_eq!(sized_cover_url(url, 240, 320).unwrap().as_str(), url);
+            assert_eq!(sized_cover_url(url, cover_size(240, 320)).unwrap().as_str(), url);
         }
     }
 
