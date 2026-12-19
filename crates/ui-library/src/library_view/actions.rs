@@ -132,12 +132,16 @@ impl Change {
 }
 
 impl LibraryView {
-    fn action_account(&mut self, cx: &mut Context<Self>) -> Option<LibraryAccount> {
+    fn can_act(&mut self, cx: &mut Context<Self>) -> bool {
         if self.account_revision != AccountChanges::revision(cx, self.list.purpose()) {
             self.refresh_account(cx);
-            return None;
+            return false;
         }
-        if self.actions.working() {
+        !self.actions.working()
+    }
+
+    fn action_account(&mut self, cx: &mut Context<Self>) -> Option<LibraryAccount> {
+        if !self.can_act(cx) {
             return None;
         }
         self.account.clone()
@@ -313,10 +317,12 @@ impl LibraryView {
     }
 
     pub(super) fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        let account = self.action_account(cx);
+        if !self.can_act(cx) {
+            return;
+        }
+        let account = self.account.clone();
         if account.is_none()
             && (!self.local_history()
-                || self.actions.working()
                 || !matches!(change, Change::ClearHistory | Change::RemoveHistory(_)))
         {
             return;
@@ -501,7 +507,7 @@ impl LibraryView {
     }
 
     pub(super) fn open_item(&mut self, action: LibraryEvent, cx: &mut Context<Self>) {
-        if self.selection.is_none() && self.action_account(cx).is_some() {
+        if self.selection.is_none() && self.can_act(cx) && self.entries().is_some() {
             cx.emit(action);
         }
     }

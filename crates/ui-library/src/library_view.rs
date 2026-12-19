@@ -639,7 +639,20 @@ fn account(api: &Application, purpose: Purpose) -> Result<Option<LibraryAccount>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{TestAppContext, TestDispatcher, base::test_support::find, component::Root};
     use std::{num::NonZeroU32, time::Duration};
+    use ui_core::{incognito::Incognito, services::CurrentSettings};
+
+    fn library_app(incognito: Incognito) -> TestAppContext {
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(CurrentSettings(Default::default()));
+            cx.set_global(incognito);
+            watch_sync::init(cx);
+        });
+        app
+    }
 
     fn page(ids: std::ops::RangeInclusive<u64>, next: u32) -> ListPage {
         let items = ids
@@ -664,25 +677,66 @@ mod tests {
     }
 
     #[test]
+    fn guest_history_opens_from_preview_and_full_list_with_progress() {
+        use std::{cell::RefCell, rc::Rc};
+
+        let target = LinkTarget::parse("https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=18").unwrap();
+        let progress = Some(Progress::Elapsed(Duration::from_secs(18)));
+        for layout in [None, Some(MediaLayout::Grid), Some(MediaLayout::List)] {
+            let mut app = library_app(Incognito::Off);
+            let opened = Rc::new(RefCell::new(Vec::new()));
+            let (_, cx) = app.add_window_view(|window, cx| {
+                window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
+                let view = cx.new(|cx| {
+                    let list = LibraryList::History;
+                    let mut visit = LibraryVisit::new(list);
+                    visit.layout = layout.unwrap_or_default();
+                    let mut view = LibraryView::new(visit, layout.is_none(), window, cx);
+                    let mut page = page(1..=1, 0);
+                    let item = &mut page.items[0];
+                    item.title = "BV1xx411c7mD".into();
+                    item.key = Some(ListKey::History(app_core::list::HistoryKey {
+                        business: item.title.clone(),
+                        kid: NonZeroU64::MIN,
+                    }));
+                    item.target = Some(target.clone());
+                    item.progress = progress;
+                    view.contents = Read::Ready(Contents::Entries(Entries::new(
+                        page,
+                        vec![],
+                        view.preview.then_some(list),
+                    )));
+                    view
+                });
+                let events = opened.clone();
+                cx.subscribe(&view, move |_, _, event, _| {
+                    if let LibraryEvent::Open { target, progress, .. } = event {
+                        events.borrow_mut().push((target.clone(), *progress));
+                    }
+                })
+                .detach();
+                Root::new(view, window, cx)
+            });
+            cx.run_until_parked();
+            let card = cx.update(|window, _| {
+                let remove = find(window, &[], &"card-remove".into()).unwrap();
+                remove.bounds().center() - gpui_kit::point(gpui_kit::px(72.), gpui_kit::px(0.))
+            });
+            cx.simulate_click(card, Default::default());
+            cx.run_until_parked();
+            assert_eq!(opened.take(), [(target.clone(), progress)]);
+        }
+    }
+
+    #[test]
     fn library_cards_share_removal_without_activating_the_video() {
-        use gpui_kit::{
-            TestAppContext, TestDispatcher,
-            base::test_support::find,
-            component::{Root, WindowExt},
-        };
-        use ui_core::{incognito::Incognito, services::CurrentSettings};
+        use gpui_kit::component::WindowExt;
 
         for (list, quick, label) in [
             (LibraryList::WatchLater, "card-favorite", "从稍后再看移除"),
             (LibraryList::History, "watch-later", "删除此条观看记录"),
         ] {
-            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-            app.update(|cx| {
-                gpui_kit::init(cx);
-                cx.set_global(CurrentSettings(Default::default()));
-                cx.set_global(Incognito::Temporary);
-                watch_sync::init(cx);
-            });
+            let mut app = library_app(Incognito::Temporary);
             let mut library = None;
             let (_, cx) = app.add_window_view(|window, cx| {
                 window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);

@@ -8,7 +8,7 @@ use app_core::{
         AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackSettings,
         RemotePlaybackActivity, ResumePoint, WatchPoint, WatchProgress,
     },
-    links::{Bvid, VideoId, VideoLink},
+    links::{Bvid, LinkTarget, VideoId, VideoLink},
     list::{EpisodeHistory, EpisodeWatchStatus},
 };
 use chrono::{DateTime, TimeDelta};
@@ -158,6 +158,18 @@ fn playback_migrates_legacy_rows_without_changing_recency() -> HistoryResult<()>
     assert_eq!(activity[&first][0].cid, NonZeroU64::new(20));
     assert_eq!(activity[&first][0].watched_at, None);
     assert_eq!(activity[&second][0].recency, 12);
+    let history = store.guest_history("", None)?;
+    let latest = &history.items[0];
+    assert_eq!(latest.title, second.as_str());
+    assert_eq!(latest.cover, None);
+    assert_eq!(
+        latest.target,
+        Some(LinkTarget::Video(VideoLink {
+            id: VideoId::Bv(second.clone()),
+            part: NonZeroU32::new(2),
+            start: Some(Duration::from_millis(2_345)),
+        }))
+    );
     assert_eq!(store.account_resume(NonZeroU64::MIN, &first)?, AccountResume::default());
     let anonymous_rows: usize = Connection::open(&path)?.query_row(
         "SELECT count(*) FROM playback_resume WHERE account_uid = '0'",
