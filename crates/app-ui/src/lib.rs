@@ -1495,14 +1495,13 @@ impl MainView {
                     cx.notify();
                 }
             }
-            if let Some(background) = &mut owner.background_playback
+            if let Some(background) = &owner.background_playback
                 && background.is_external()
                 && matches!(&background.route, Route::Detail { view, .. } if *view == detail)
+                && !detail.read(cx).has_external_presentation()
             {
-                if !detail.read(cx).has_external_presentation() {
-                    owner.stop_background_playback(Some(window), cx);
-                    cx.notify();
-                }
+                owner.stop_background_playback(Some(window), cx);
+                cx.notify();
             }
             let audio = detail.read(cx).background_audio();
             if audio != last_audio || audio.is_some() && owner.audio_panel.is_some() {

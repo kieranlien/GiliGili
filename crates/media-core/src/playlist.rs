@@ -28,14 +28,17 @@ pub struct Playlist<T> {
 
 impl<T> Playlist<T> {
     pub fn single(entry: T, order: Order) -> Self {
-        Self::new(vec![entry], 0, order).unwrap()
+        Self::from_valid_index(vec![entry], 0, order)
     }
 
     pub fn new(entries: Vec<T>, start_index: usize, order: Order) -> Option<Self> {
         if start_index >= entries.len() {
             return None;
         }
+        Some(Self::from_valid_index(entries, start_index, order))
+    }
 
+    fn from_valid_index(entries: Vec<T>, start_index: usize, order: Order) -> Self {
         let mut list = Self {
             entries,
             current_index: start_index,
@@ -44,7 +47,7 @@ impl<T> Playlist<T> {
             shuffled: Vec::new(),
         };
         list.set_order(order);
-        Some(list)
+        list
     }
 
     pub fn entries(&self) -> &[T] {

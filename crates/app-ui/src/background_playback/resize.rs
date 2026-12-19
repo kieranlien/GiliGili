@@ -225,7 +225,7 @@ impl MainView {
     fn mini_player_resize(&mut self) -> Option<&mut Resize> {
         match &mut self.background_playback.as_mut()?.surface {
             BackgroundSurface::Embedded { resize, .. } => Some(resize),
-            BackgroundSurface::External { .. } => None,
+            BackgroundSurface::External => None,
         }
     }
 

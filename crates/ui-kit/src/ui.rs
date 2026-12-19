@@ -1,4 +1,5 @@
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
+#[cfg(debug_assertions)]
 mod placement_tests;
 
 pub mod export;
