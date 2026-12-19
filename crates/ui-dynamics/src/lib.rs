@@ -105,26 +105,7 @@ pub enum DynamicsEvent {
     Share(ShareCard),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum FeedTab {
-    All,
-    Video,
-    TextAndImage,
-    Forward,
-    Pgc,
-}
-
-impl FeedTab {
-    fn source(self) -> Source {
-        match self {
-            Self::All => Source::All,
-            Self::Video => Source::Video,
-            Self::TextAndImage => Source::TextAndImage,
-            Self::Forward => Source::Forward,
-            Self::Pgc => Source::Pgc,
-        }
-    }
-}
+pub use ui_core::navigation::FeedTab;
 
 #[derive(Clone)]
 pub struct Writer {
@@ -617,9 +598,10 @@ impl DynamicsView {
         let api = ui_core::services::application(cx);
         let reader = Reader::selected(&api);
         let body = match screen {
-            Screen::Feed => {
-                Body::Feed(Box::new(Feed::new(FeedTab::All, reader.as_ref().ok().and_then(Reader::uid))))
-            }
+            Screen::Feed => Body::Feed(Box::new(Feed::new(
+                FeedTab::default(),
+                reader.as_ref().ok().and_then(Reader::uid),
+            ))),
             Screen::User(person) => {
                 let id = person.id;
                 Body::User(person, Listing::new(Source::User(id)))

@@ -72,6 +72,13 @@ pub(super) fn divided_rows(rows: impl IntoIterator<Item = impl IntoElement>, cx:
         }))
 }
 
+pub(super) fn nested_rows(rows: impl IntoIterator<Item = SettingRow>, cx: &App) -> Div {
+    divided_rows(rows.into_iter().map(|row| row.render(cx)), cx)
+        .ml(rems(ui::settings::SECTION_PADDING / 14.))
+        .border_l_1()
+        .border_color(control_border(cx))
+}
+
 pub(super) fn disclosure_button(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -276,20 +283,20 @@ pub(super) fn commit_input(
     })
 }
 
-pub(super) fn segmented<T: Copy + Eq + 'static, const N: usize>(
+pub(super) fn segmented<T: Copy + Eq + 'static>(
     id: &'static str,
-    options: [(T, &'static str); N],
+    options: impl AsRef<[(T, &'static str)]> + 'static,
     current: T,
     change: impl Fn(&mut SettingsView, T, &mut Window, &mut Context<SettingsView>) + 'static,
     cx: &Context<SettingsView>,
 ) -> Div {
     segmented_control(
         id,
-        options.map(|(_, label)| label),
-        options.iter().position(|(value, _)| *value == current),
+        options.as_ref().iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+        options.as_ref().iter().position(|(value, _)| *value == current),
         false,
         cx.listener(move |view, index: &usize, window, cx| {
-            let value = options[*index].0;
+            let value = options.as_ref()[*index].0;
             if value != current {
                 change(view, value, window, cx);
             }

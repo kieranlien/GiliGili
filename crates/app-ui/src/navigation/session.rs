@@ -244,6 +244,7 @@ mod tests {
     fn startup_keeps_the_saved_position_only_for_the_same_session_and_reader() {
         let store = Snapshots::stale();
         let mut settings = Settings::default();
+        settings.navigation.resume_session = true;
         let mut accounts = [Identity::Guest; Purpose::ALL.len()];
         let mut session = Session::new(Page::Home(HomeTab::Popular));
         session.offset = -384.;
@@ -270,10 +271,28 @@ mod tests {
     }
 
     #[test]
+    fn restored_home_tab_precedes_the_preference_until_it_is_hidden() {
+        let store = Snapshots::default();
+        let accounts = [Identity::Guest; Purpose::ALL.len()];
+        let mut settings = Settings::default();
+        settings.navigation.home_start = Some(HomeTab::Ranking);
+        let session = Session::new(Page::Home(HomeTab::Popular));
+        snapshot(&accounts).write(&store, &Stored { accounts, session });
+        let page =
+            |settings: &Settings| Session::read(&store, settings, accounts, Source::Web).unwrap().page();
+        assert_eq!(page(&settings), Page::Home(HomeTab::Ranking));
+        settings.navigation.resume_session = true;
+        assert_eq!(page(&settings), Page::Home(HomeTab::Popular));
+        settings.navigation.toggle_home_tab(HomeTab::Popular);
+        assert_eq!(page(&settings), Page::Home(HomeTab::Ranking));
+    }
+
+    #[test]
     fn fixed_startup_and_changed_source_never_restore_an_old_feed() {
         let store = Snapshots::default();
         let mut settings = Settings::default();
         let accounts = [Identity::Guest; Purpose::ALL.len()];
+        settings.navigation.resume_session = true;
         let mut session = Session::new(Page::Home(HomeTab::Recommend));
         session.offset = -100.;
         session.home = Some((Source::App, RankCategory::All, CardPage { cards: vec![], next: Some(8) }));

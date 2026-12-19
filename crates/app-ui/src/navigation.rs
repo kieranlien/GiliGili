@@ -1,4 +1,4 @@
-use ui_core::playback::Departure;
+use ui_core::{playback::Departure, preferences::NavigationPrefs};
 
 pub(crate) mod chrome;
 mod inactive;
@@ -22,7 +22,7 @@ use app_core::comments::Source as CommentSource;
 use gpui_kit::{App, Entity, Subscription};
 
 use crate::{
-    browse_nav::{BrowseSubpage, LiveTab},
+    browse_nav::{BrowseSubpage, FilmTab, LiveTab, PgcMode},
     detail::{DetailView, DetailVisit},
 };
 
@@ -226,6 +226,8 @@ pub struct History {
     recent: VecDeque<Route>,
     retained_pages: HashMap<Page, Rc<crate::PageState>>,
     live_tab: Option<LiveTab>,
+    anime_tab: Option<PgcMode>,
+    film_tab: Option<FilmTab>,
     dynamics_tab: Option<crate::dynamics_view::FeedTab>,
 }
 
@@ -272,6 +274,8 @@ impl History {
             recent: VecDeque::new(),
             retained_pages: HashMap::new(),
             live_tab: None,
+            anime_tab: None,
+            film_tab: None,
             dynamics_tab: None,
         };
         history.push(route);
@@ -367,17 +371,23 @@ impl History {
 
     pub(crate) fn remember_subpage(&mut self, subpage: Subpage) {
         debug_assert!(subpage.belongs_to(self.current()));
-        if let Subpage::Browse(BrowseSubpage::Live(tab)) = &subpage {
-            self.live_tab = Some(*tab);
-        }
-        if let Subpage::Dynamics(tab) = &subpage {
-            self.dynamics_tab = Some(*tab);
-        }
         self.routes[self.current].subpage.get_or_insert(subpage);
     }
 
-    pub(crate) fn dynamics_tab(&self) -> Option<Subpage> {
-        self.dynamics_tab.map(Subpage::Dynamics)
+    pub(crate) fn entry_subpage(&self, prefs: &NavigationPrefs) -> Option<Subpage> {
+        self.subpage().or_else(|| match self.current() {
+            Route::Dynamics { .. } => prefs.dynamics_start.or(self.dynamics_tab).map(Subpage::Dynamics),
+            Route::List(Page::Section(destination), _) => {
+                let tab = match destination {
+                    Destination::Live => BrowseSubpage::Live(prefs.live_start.or(self.live_tab)?),
+                    Destination::Anime => BrowseSubpage::Anime(prefs.anime_start.or(self.anime_tab)?),
+                    Destination::Film => BrowseSubpage::Film(prefs.film_start.or(self.film_tab)?),
+                    _ => return None,
+                };
+                Some(Subpage::Browse(tab))
+            }
+            _ => None,
+        })
     }
 
     pub(crate) fn home_page(&self, tab: HomeTab) -> Option<&Rc<crate::PageState>> {
@@ -421,7 +431,7 @@ impl History {
         if self.route_at_offset(direction).is_none() {
             return false;
         }
-        self.remember_live_tab();
+        self.remember_last_tab();
         self.current = self.current.saturating_add_signed(direction);
         true
     }
@@ -445,14 +455,7 @@ impl History {
     pub(crate) fn push_at(&mut self, route: Route, subpage: Option<Subpage>) {
         debug_assert!(subpage.as_ref().is_none_or(|tab| tab.belongs_to(&route)));
         if !self.routes.is_empty() {
-            self.remember_live_tab();
-        }
-        if subpage.is_none()
-            && let Some(tab) = self.live_tab
-            && let Route::List(Page::Section(Destination::Live), state) = &route
-            && let crate::PageContent::Live(browse) = &state.content
-        {
-            browse.borrow_mut().select_tab(tab);
+            self.remember_last_tab();
         }
         let route = self.retain_page(route);
         self.routes.truncate(self.current + 1);
@@ -467,9 +470,16 @@ impl History {
         self.routes.push_back(Visit { id, route, subpage });
     }
 
-    fn remember_live_tab(&mut self) {
-        if let Some(BrowseSubpage::Live(tab)) = self.current().browse_subpage() {
-            self.live_tab = Some(tab);
+    fn remember_last_tab(&mut self) {
+        match self
+            .subpage()
+            .or_else(|| self.current().browse_subpage().map(Subpage::Browse))
+        {
+            Some(Subpage::Browse(BrowseSubpage::Live(tab))) => self.live_tab = Some(tab),
+            Some(Subpage::Browse(BrowseSubpage::Anime(tab))) => self.anime_tab = Some(tab),
+            Some(Subpage::Browse(BrowseSubpage::Film(tab))) => self.film_tab = Some(tab),
+            Some(Subpage::Dynamics(tab)) => self.dynamics_tab = Some(tab),
+            _ => {}
         }
     }
 
@@ -666,10 +676,53 @@ mod tests {
         assert!(history.route_at_offset(1).is_none());
         history.push(live());
 
-        assert_eq!(
-            history.current().browse_subpage(),
-            Some(BrowseSubpage::Live(LiveTab::Following)),
+        let mut prefs = NavigationPrefs::default();
+        assert!(
+            history.entry_subpage(&prefs) == Some(Subpage::Browse(BrowseSubpage::Live(LiveTab::Area)))
         );
+        prefs.live_start = None;
+        assert!(
+            history.entry_subpage(&prefs)
+                == Some(Subpage::Browse(BrowseSubpage::Live(LiveTab::Following)))
+        );
+        prefs.live_start = Some(LiveTab::Hot);
+        assert!(
+            history.entry_subpage(&prefs) == Some(Subpage::Browse(BrowseSubpage::Live(LiveTab::Hot)))
+        );
+    }
+
+    #[test]
+    fn fixed_browse_tabs_apply_to_new_visits_without_overwriting_history() {
+        let prefs = NavigationPrefs::default();
+        let remember = NavigationPrefs {
+            anime_start: None,
+            film_start: None,
+            ..Default::default()
+        };
+        for (start, selected) in [
+            (
+                BrowseSubpage::Anime(PgcMode::default()),
+                BrowseSubpage::Anime(PgcMode::Schedule),
+            ),
+            (
+                BrowseSubpage::Film(FilmTab::Featured),
+                BrowseSubpage::Film(FilmTab::Following),
+            ),
+        ] {
+            let route =
+                PageState::list(start.page(), ScrollHandle::new(), PageContent::Pgc(Default::default()));
+            let mut history = History::new(route.clone());
+            assert!(history.entry_subpage(&prefs) == Some(Subpage::Browse(start)));
+            history.remember_subpage(Subpage::Browse(start));
+            history.push_at(route.clone(), Some(Subpage::Browse(selected)));
+            history.push(route);
+            assert!(history.entry_subpage(&prefs) == Some(Subpage::Browse(start)));
+            assert!(history.entry_subpage(&remember) == Some(Subpage::Browse(selected)));
+            assert!(history.travel(-1));
+            assert!(history.entry_subpage(&prefs) == Some(Subpage::Browse(selected)));
+            assert!(history.travel(1));
+            assert!(history.entry_subpage(&prefs) == Some(Subpage::Browse(start)));
+        }
     }
 
     #[test]

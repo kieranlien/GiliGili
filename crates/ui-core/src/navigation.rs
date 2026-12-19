@@ -95,6 +95,10 @@ impl Destination {
         Self::MENU[self as usize].2
     }
 
+    pub fn can_start(self) -> bool {
+        !matches!(self, Self::Messages | Self::Settings)
+    }
+
     pub fn is_fixed(self) -> bool {
         matches!(self, Self::Me | Self::Settings)
     }
@@ -135,6 +139,37 @@ impl HomeTab {
             Self::Ranking => "排行榜",
             Self::Weekly => "每周必看",
             Self::Classics => "入站必刷",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FeedTab {
+    #[default]
+    All,
+    Video,
+    TextAndImage,
+    Forward,
+    Pgc,
+}
+
+impl FeedTab {
+    pub const TABS: [(Self, &'static str); 5] = [
+        (Self::All, "全部"),
+        (Self::Video, "投稿"),
+        (Self::TextAndImage, "图文"),
+        (Self::Forward, "转发"),
+        (Self::Pgc, "番剧"),
+    ];
+
+    pub fn source(self) -> app_core::dynamics::Source {
+        use app_core::dynamics::Source;
+        match self {
+            Self::All => Source::All,
+            Self::Video => Source::Video,
+            Self::TextAndImage => Source::TextAndImage,
+            Self::Forward => Source::Forward,
+            Self::Pgc => Source::Pgc,
         }
     }
 }
@@ -391,6 +426,9 @@ pub enum LiveTab {
 }
 
 impl LiveTab {
+    pub const TABS: [(Self, &'static str); 3] =
+        [(Self::Area, "全部分区"), (Self::Hot, "热门"), (Self::Following, "关注")];
+
     pub fn empty_text(self) -> &'static str {
         match self {
             Self::Hot => "暂无热门直播",
@@ -404,6 +442,15 @@ impl LiveTab {
 pub enum PgcMode {
     Cards(PgcCardList),
     Schedule,
+}
+
+impl PgcMode {
+    pub const ANIME_TABS: [(Self, &'static str); 4] = [
+        (Self::Cards(PgcCardList::Recommendations), "精选"),
+        (Self::Cards(PgcCardList::Follows), "我的追番"),
+        (Self::Schedule, "时间表"),
+        (Self::Cards(PgcCardList::Index), "全部番剧"),
+    ];
 }
 
 impl Default for PgcMode {
@@ -427,6 +474,16 @@ pub enum FilmTab {
 }
 
 impl FilmTab {
+    pub const DEFAULT_CATEGORY: FilmCategory = FilmCategory::Movie;
+
+    pub fn tabs(category: FilmCategory) -> [(Self, &'static str); 3] {
+        [
+            (Self::Featured, "精选"),
+            (Self::Following, "我的追剧"),
+            (Self::Category(category), "全部影视"),
+        ]
+    }
+
     pub const CATEGORIES: [FilmCategory; 4] = [
         FilmCategory::Movie,
         FilmCategory::Series,

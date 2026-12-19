@@ -23,15 +23,15 @@ use crate::{
 };
 
 use crate::ui::settings::{
-    CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_PADDING, SettingRow, action_flow, control_border, row_inset,
-    hint, settings_switch,
+    CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, action_flow, control_border, row_inset, hint,
+    settings_switch,
 };
 
 use super::{
     Card,
     watching::{Detail, Row, WatchRows, render_row},
     controls::{
-        choice, divided_rows, numeric_input, removable_chip, segmented, toggle_chip, toggle_group,
+        choice, nested_rows, numeric_input, removable_chip, segmented, toggle_chip, toggle_group,
     },
 };
 
@@ -100,12 +100,7 @@ fn system_media_children(
     controls: impl FnOnce() -> [SettingRow; 2],
     cx: &App,
 ) -> Option<Div> {
-    enabled.then(|| {
-        divided_rows(controls().map(|row| row.render(cx)), cx)
-            .ml(rems(SECTION_PADDING / 14.))
-            .border_l_1()
-            .border_color(control_border(cx))
-    })
+    enabled.then(|| nested_rows(controls(), cx))
 }
 
 impl SettingsView {

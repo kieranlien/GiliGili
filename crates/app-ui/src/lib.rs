@@ -727,6 +727,9 @@ impl MainView {
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
         match destination {
+            Destination::Home if matches!(self.history.current(), Route::List(Page::Home(_), _)) => {
+                return;
+            }
             Destination::Me if self.history.current().mine_tab().is_some() => return,
             Destination::Messages if self.current_messages().is_some() => return,
             Destination::Settings
@@ -740,9 +743,12 @@ impl MainView {
     }
 
     fn root_page(destination: Destination, home_tab: HomeTab, settings: &Settings) -> Page {
+        let navigation = &settings.navigation;
         match destination {
-            Destination::Home => Page::Home(settings.navigation.available_home_tab(home_tab)),
-            Destination::Me => Page::Mine(settings.navigation.mine_start),
+            Destination::Home => {
+                Page::Home(navigation.available_home_tab(navigation.home_start.unwrap_or(home_tab)))
+            }
+            Destination::Me => Page::Mine(navigation.mine_start),
             Destination::Messages => Page::Messages(MessageTab::Inbox),
             Destination::Settings => Page::Settings(SettingsSection::default()),
             _ => Page::Section(destination),
@@ -1023,13 +1029,8 @@ impl MainView {
         if retained.is_some() {
             self.page_fade = Default::default();
         }
-        self.push_route(Departure::Other, window, cx, |view, window, cx| {
-            let subpage = if matches!(screen, DynamicsScreen::Feed) {
-                view.history.dynamics_tab()
-            } else {
-                None
-            };
-            (retained.unwrap_or_else(|| Self::dynamics_route(screen, window, cx)), subpage)
+        self.push_route(Departure::Other, window, cx, |_, window, cx| {
+            (retained.unwrap_or_else(|| Self::dynamics_route(screen, window, cx)), None)
         });
     }
 
@@ -2033,7 +2034,7 @@ impl MainView {
             return;
         }
         self.refresh_platform_blocks(cx);
-        let subpage = self.history.subpage();
+        let subpage = self.history.entry_subpage(&self.settings.navigation);
         match self.history.current() {
             Route::List(page, _) => {
                 let page = *page;

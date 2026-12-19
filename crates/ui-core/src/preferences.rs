@@ -14,7 +14,7 @@ use gpui_kit::{WindowAppearance, component::ThemeMode};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    navigation::{Destination, HomeTab, MineTab},
+    navigation::{Destination, FeedTab, FilmTab, HomeTab, LiveTab, MineTab, PgcMode},
     shortcuts::ShortcutBindings,
 };
 use platform::desktop::{SidebarPrefs, WindowPrefs};
@@ -81,6 +81,12 @@ pub struct NavigationPrefs {
     pub home_views: Vec<Placement<HomeTab>>,
     pub startup: Destination,
     pub resume_session: bool,
+    pub home_start: Option<HomeTab>,
+    pub search_start: app_core::search::Category,
+    pub dynamics_start: Option<FeedTab>,
+    pub live_start: Option<LiveTab>,
+    pub anime_start: Option<PgcMode>,
+    pub film_start: Option<FilmTab>,
     pub mine_start: MineTab,
 }
 
@@ -91,7 +97,13 @@ struct StoredNavigationPrefs {
     destinations: Vec<Placement<Destination>>,
     home_views: Vec<Placement<StoredHomeTab>>,
     startup: Destination,
-    resume_session: Option<bool>,
+    resume_session: bool,
+    home_start: Option<HomeTab>,
+    search_start: app_core::search::Category,
+    dynamics_start: Option<FeedTab>,
+    live_start: Option<LiveTab>,
+    anime_start: Option<PgcMode>,
+    film_start: Option<FilmTab>,
     mine_start: MineTab,
 }
 
@@ -114,7 +126,13 @@ impl Default for StoredNavigationPrefs {
             destinations: Vec::new(),
             home_views: Vec::new(),
             startup: defaults.startup,
-            resume_session: None,
+            resume_session: defaults.resume_session,
+            home_start: defaults.home_start,
+            search_start: defaults.search_start,
+            dynamics_start: defaults.dynamics_start,
+            live_start: defaults.live_start,
+            anime_start: defaults.anime_start,
+            film_start: defaults.film_start,
             mine_start: defaults.mine_start,
         }
     }
@@ -146,7 +164,13 @@ impl From<StoredNavigationPrefs> for NavigationPrefs {
             destinations: stored.destinations,
             home_views,
             startup: stored.startup,
-            resume_session: stored.resume_session.unwrap_or(stored.startup == Destination::Home),
+            resume_session: stored.resume_session,
+            home_start: stored.home_start,
+            search_start: stored.search_start,
+            dynamics_start: stored.dynamics_start,
+            live_start: stored.live_start,
+            anime_start: stored.anime_start,
+            film_start: stored.film_start,
             mine_start: stored.mine_start.primary(),
         };
         prefs.normalize_placements(film_visible);
@@ -161,7 +185,13 @@ impl Default for NavigationPrefs {
             destinations: Placement::defaults(&Destination::ALL),
             home_views: Placement::defaults(&HomeTab::ALL),
             startup: Destination::Home,
-            resume_session: true,
+            resume_session: false,
+            home_start: Some(HomeTab::default()),
+            search_start: Default::default(),
+            dynamics_start: Some(FeedTab::default()),
+            live_start: Some(LiveTab::default()),
+            anime_start: Some(PgcMode::default()),
+            film_start: Some(FilmTab::Featured),
             mine_start: MineTab::Media,
         }
     }
@@ -173,6 +203,12 @@ impl NavigationPrefs {
     }
 
     fn normalize_placements(&mut self, film_visible: bool) {
+        if !self.startup.can_start() {
+            self.startup = Destination::Home;
+        }
+        if matches!(self.film_start, Some(FilmTab::Category(_))) {
+            self.film_start = Some(FilmTab::Category(FilmTab::DEFAULT_CATEGORY));
+        }
         let missing_film = !self.destinations.iter().any(|entry| entry.item == Destination::Film);
         Placement::normalize(&mut self.destinations, &Destination::ALL);
         if missing_film
@@ -198,6 +234,7 @@ impl NavigationPrefs {
         {
             entry.visible = true;
         }
+        self.home_start = self.home_start.map(|tab| self.available_home_tab(tab));
         for entry in &mut self.destinations {
             if entry.item.is_fixed() {
                 entry.visible = true;
@@ -246,12 +283,12 @@ impl NavigationPrefs {
         }
     }
 
+    fn home_visible(&self, tab: HomeTab) -> bool {
+        self.home_views.iter().any(|entry| entry.visible && entry.item == tab)
+    }
+
     pub fn available_home_tab(&self, preferred: HomeTab) -> HomeTab {
-        if self
-            .home_views
-            .iter()
-            .any(|entry| entry.visible && entry.item == preferred)
-        {
+        if self.home_visible(preferred) {
             preferred
         } else {
             self.first_home_tab()
@@ -259,11 +296,10 @@ impl NavigationPrefs {
     }
 
     pub fn first_home_tab(&self) -> HomeTab {
-        if self
-            .home_views
-            .iter()
-            .any(|entry| entry.visible && entry.item == HomeTab::Recommend)
-        {
+        if let Some(tab) = self.home_start.filter(|tab| self.home_visible(*tab)) {
+            return tab;
+        }
+        if self.home_visible(HomeTab::Recommend) {
             return HomeTab::Recommend;
         }
         self.home_views
@@ -1251,17 +1287,78 @@ mod tests {
     }
 
     #[test]
-    fn startup_restores_by_default_but_respects_a_fixed_destination() {
-        let prefs = NavigationPrefs::default();
-        assert!(prefs.resume_session);
+    fn removed_startup_destinations_fall_back_to_home_without_enabling_resume() {
+        for startup in ["messages", "settings"] {
+            let prefs: NavigationPrefs = serde_json::from_value(serde_json::json!({
+                "startup": startup,
+                "mine_start": "profile"
+            }))
+            .unwrap();
+            assert_eq!(prefs.startup, Destination::Home);
+            assert!(!prefs.resume_session);
+            assert_eq!(prefs.mine_start, super::MineTab::Profile);
+        }
+    }
+
+    #[test]
+    fn missing_subpage_choices_use_fixed_tabs_and_explicit_last_choices_survive() {
+        use crate::navigation::{FeedTab, FilmTab, LiveTab, PgcCardList, PgcMode};
+
+        for prefs in [NavigationPrefs::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(prefs.home_start, Some(HomeTab::Recommend));
+            assert_eq!(prefs.dynamics_start, Some(FeedTab::All));
+            assert_eq!(prefs.live_start, Some(LiveTab::Area));
+            assert_eq!(prefs.anime_start, Some(PgcMode::Cards(PgcCardList::Recommendations)));
+            assert_eq!(prefs.film_start, Some(FilmTab::Featured));
+        }
+
+        let prefs = NavigationPrefs {
+            home_start: None,
+            dynamics_start: Some(FeedTab::Video),
+            anime_start: Some(PgcMode::Schedule),
+            film_start: None,
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(prefs).unwrap();
+        let restored: NavigationPrefs = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.home_start, None);
+        assert_eq!(restored.dynamics_start, Some(FeedTab::Video));
+        assert_eq!(restored.anime_start, Some(PgcMode::Schedule));
+        assert_eq!(restored.film_start, None);
+    }
+
+    #[test]
+    fn preferred_home_tab_must_be_visible() {
+        let mut prefs: NavigationPrefs = serde_json::from_str(r#"{"home_start":"ranking"}"#).unwrap();
+        assert_eq!(prefs.first_home_tab(), HomeTab::Ranking);
+        prefs.toggle_home_tab(HomeTab::Ranking);
+        prefs.normalize();
+        assert_eq!(prefs.home_start, Some(HomeTab::Recommend));
+        prefs.toggle_home_tab(HomeTab::Recommend);
+        prefs.normalize();
+        assert_eq!(prefs.home_start, Some(HomeTab::Popular));
+    }
+
+    #[test]
+    fn startup_defaults_to_home_and_preserves_saved_choices() {
+        for prefs in [
+            NavigationPrefs::default(),
+            serde_json::from_str(r#"{}"#).unwrap(),
+            serde_json::from_str(r#"{"startup":"home"}"#).unwrap(),
+        ] {
+            assert_eq!(prefs.startup, Destination::Home);
+            assert!(!prefs.resume_session);
+        }
         let fixed: NavigationPrefs = serde_json::from_str(r#"{"startup":"dynamics"}"#).unwrap();
         assert!(!fixed.resume_session);
         assert_eq!(fixed.startup, Destination::Dynamics);
-        let home = NavigationPrefs { resume_session: false, ..prefs };
-        let restored: NavigationPrefs =
-            serde_json::from_value(serde_json::to_value(home).unwrap()).unwrap();
-        assert!(!restored.resume_session);
-        assert_eq!(restored.startup, Destination::Home);
+        for resume_session in [true, false] {
+            let prefs = NavigationPrefs { resume_session, ..Default::default() };
+            let restored: NavigationPrefs =
+                serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+            assert_eq!(restored.resume_session, resume_session);
+            assert_eq!(restored.startup, Destination::Home);
+        }
     }
 
     #[test]

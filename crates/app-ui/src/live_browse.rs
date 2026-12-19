@@ -435,20 +435,16 @@ impl MainView {
             return Vec::new();
         };
         let active = page.live().borrow().tab;
-        [
-            (LiveTab::Area, "全部分区"),
-            (LiveTab::Hot, "热门"),
-            (LiveTab::Following, "关注"),
-        ]
-        .into_iter()
-        .map(|(tab, label)| {
-            ToolbarTab::new(
-                label,
-                tab == active,
-                Self::select_browse_tab(page, BrowseSubpage::Live(tab), cx),
-            )
-        })
-        .collect()
+        LiveTab::TABS
+            .into_iter()
+            .map(|(tab, label)| {
+                ToolbarTab::new(
+                    label,
+                    tab == active,
+                    Self::select_browse_tab(page, BrowseSubpage::Live(tab), cx),
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn refresh_live_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {

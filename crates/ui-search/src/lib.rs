@@ -532,7 +532,7 @@ impl SearchView {
             }),
             platform: ui_core::feed::PlatformBlocks::current(cx),
             input,
-            category: Category::default(),
+            category: settings.navigation.search_start,
             filters: SearchFilters::new(window, cx),
             results: None,
             suggestions: Suggestions::default(),

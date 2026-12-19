@@ -344,13 +344,7 @@ impl DynamicsView {
                 });
             })
         };
-        vec![
-            feed_tab(FeedTab::All, "全部"),
-            feed_tab(FeedTab::Video, "投稿"),
-            feed_tab(FeedTab::TextAndImage, "图文"),
-            feed_tab(FeedTab::Forward, "转发"),
-            feed_tab(FeedTab::Pgc, "番剧"),
-        ]
+        FeedTab::TABS.map(|(tab, label)| feed_tab(tab, label)).into()
     }
 
     pub fn can_refresh(&self) -> bool {

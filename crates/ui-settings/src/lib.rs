@@ -84,7 +84,6 @@ pub use updates::check as check_for_updates;
 pub use view::{SettingsEvent, SettingsPersistence, SettingsView, SettingsVisit};
 
 const AUTO_CHECK: &str = "自动检查更新";
-const RESTART: &str = "下次启动生效";
 #[cfg(any(target_os = "linux", windows))]
 const OPEN_WITH_TITLE: &str = "添加到视频文件的打开方式";
 #[cfg(windows)]

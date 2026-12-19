@@ -60,12 +60,6 @@ pub(crate) use app_core::pgc_browse::BrowseKind;
 use library::{FollowAction, episode_unit, follow_details};
 pub(crate) use library::PgcLibrary;
 
-const ANIME_TABS: [(Mode, &str); 4] = [
-    (Mode::Cards(CardList::Recommendations), "精选"),
-    (Mode::Cards(CardList::Follows), "我的追番"),
-    (Mode::Schedule, "时间表"),
-    (Mode::Cards(CardList::Index), "全部番剧"),
-];
 const FILM_INDEX_FILTERS_ID: &str = "film-index-filters";
 
 impl Route {
@@ -108,16 +102,12 @@ impl PgcGridReveal {
 impl PgcBrowse {
     fn toolbar_tabs(&self, kind: BrowseKind) -> Vec<(BrowseSubpage, &'static str)> {
         match kind {
-            BrowseKind::Anime => ANIME_TABS
+            BrowseKind::Anime => Mode::ANIME_TABS
                 .map(|(mode, label)| (BrowseSubpage::Anime(mode), label))
                 .into(),
-            BrowseKind::Film => [
-                (FilmTab::Featured, "精选"),
-                (FilmTab::Following, "我的追剧"),
-                (FilmTab::Category(self.index.film_category), "全部影视"),
-            ]
-            .map(|(tab, label)| (BrowseSubpage::Film(tab), label))
-            .into(),
+            BrowseKind::Film => FilmTab::tabs(self.index.film_category)
+                .map(|(tab, label)| (BrowseSubpage::Film(tab), label))
+                .into(),
         }
     }
 
@@ -200,7 +190,7 @@ struct Index {
 impl Default for Index {
     fn default() -> Self {
         Self {
-            film_category: FilmCategory::Movie,
+            film_category: FilmTab::DEFAULT_CATEGORY,
             filters: SnapshotRead::default(),
             cards: PagedCards::default(),
         }

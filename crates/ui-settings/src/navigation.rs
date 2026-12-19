@@ -1,3 +1,4 @@
+use app_core::search::Category;
 use gpui_kit::{
     Context, Div, EntityId, KeyDownEvent, Modifiers, Stateful, Window,
     assets::IconName,
@@ -6,12 +7,12 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use ui_core::navigation::{Destination, HomeTab, MineTab};
+use ui_core::navigation::{Destination, FeedTab, FilmTab, HomeTab, LiveTab, MineTab, PgcMode};
 
 use super::{
-    Card, RESTART, SettingsView,
-    controls::{choice, segmented, toggle_chip, toggle_group},
-    preferences::{NavigationLayout, Placement},
+    Card, SettingsView,
+    controls::{choice, nested_rows, segmented, toggle_chip, toggle_group},
+    preferences::{NavigationLayout, NavigationPrefs, Placement},
     ui::{
         Palette,
         settings::{SettingRow, settings_switch},
@@ -140,6 +141,43 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
     }
 }
 
+const STARTUP: &str = "默认启动页";
+
+fn with_last_tab<T>(
+    tabs: impl IntoIterator<Item = (T, &'static str)>,
+) -> impl Iterator<Item = (Option<T>, &'static str)> {
+    tabs.into_iter()
+        .map(|(tab, label)| (Some(tab), label))
+        .chain([(None, "上次选择")])
+}
+
+fn start_row<T: Copy + Eq + 'static>(
+    title: &'static str,
+    tabs: impl IntoIterator<Item = (T, &'static str)>,
+    current: T,
+    set: fn(&mut NavigationPrefs, T),
+    matches: &impl Fn(Card, &str) -> bool,
+    cx: &Context<SettingsView>,
+) -> Option<SettingRow> {
+    let tabs: Vec<_> = tabs.into_iter().collect();
+    if !matches(Card::Navigation, title)
+        && !tabs.iter().any(|(_, label)| matches(Card::Navigation, label))
+        && !matches(Card::Navigation, STARTUP)
+    {
+        return None;
+    }
+    let controls = segmented(
+        title,
+        tabs,
+        current,
+        move |view, value, window, cx| {
+            view.edit_settings(window, cx, |settings| set(&mut settings.navigation, value));
+        },
+        cx,
+    );
+    Some(SettingRow::new(title, controls))
+}
+
 impl SettingsView {
     pub(super) fn navigation_rows(
         &self,
@@ -151,7 +189,7 @@ impl SettingsView {
         let bottom = navigation.layout == NavigationLayout::Bottom;
         let mut rows = Vec::new();
         let card = Card::Navigation;
-        let mut push = |title, row: SettingRow| rows.push((card, row.render(cx).id(title)));
+        let row = |title: &'static str, row: SettingRow| (card, row.render(cx).id(title));
         let title = "导航布局";
         if matches(card, title) || bottom && matches(card, "首页滚动时收起底栏") {
             let layout = segmented(
@@ -189,16 +227,85 @@ impl SettingsView {
                     )
                 })
                 .child(layout);
-            push(title, SettingRow::new(title, controls));
+            rows.push(row(title, SettingRow::new(title, controls)));
         }
 
-        let title = "默认启动页";
-        if matches(card, title) {
+        let title = STARTUP;
+        let children = [
+            start_row(
+                "首页默认子页",
+                with_last_tab(
+                    navigation
+                        .home_views
+                        .iter()
+                        .filter(|entry| entry.visible)
+                        .map(|entry| (entry.item, entry.item.label())),
+                ),
+                navigation.home_start,
+                |prefs, tab| prefs.home_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "搜索默认分类",
+                Category::ALL.map(|tab| (tab, tab.label())),
+                navigation.search_start,
+                |prefs, tab| prefs.search_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "动态默认子页",
+                with_last_tab(FeedTab::TABS),
+                navigation.dynamics_start,
+                |prefs, tab| prefs.dynamics_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "直播默认子页",
+                with_last_tab(LiveTab::TABS),
+                navigation.live_start,
+                |prefs, tab| prefs.live_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "番剧默认子页",
+                with_last_tab(PgcMode::ANIME_TABS),
+                navigation.anime_start,
+                |prefs, tab| prefs.anime_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "影视默认子页",
+                with_last_tab(FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)),
+                navigation.film_start,
+                |prefs, tab| prefs.film_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "“我的”默认子页",
+                MineTab::all().map(|tab| (tab, tab.label())),
+                navigation.mine_start,
+                |prefs, tab| prefs.mine_start = tab,
+                matches,
+                cx,
+            ),
+        ];
+        let has_children = children.iter().any(Option::is_some);
+        if has_children || matches(card, "上次会话") {
             let startup = choice(
                 "startup-page",
                 title,
-                std::iter::once((None, "上次会话"))
-                    .chain(Destination::ALL.map(|item| (Some(item), item.label()))),
+                std::iter::once((None, "上次会话")).chain(
+                    Destination::ALL
+                        .into_iter()
+                        .filter(|item| item.can_start())
+                        .map(|item| (Some(item), item.label())),
+                ),
                 if navigation.resume_session {
                     (None, "上次会话")
                 } else {
@@ -214,10 +321,13 @@ impl SettingsView {
                 },
                 cx,
             );
-            push(
+            rows.push(row(
                 title,
-                SettingRow::new(title, startup).status(Some(RESTART.into_any_element())),
-            );
+                SettingRow::new(title, startup).help("选择启动 GiliGili 时默认打开的页面。"),
+            ));
+            if has_children {
+                rows.push((card, nested_rows(children.into_iter().flatten(), cx).id("startup-tabs")));
+            }
         }
 
         let destinations: Vec<_> = navigation.editable_destinations().collect();
@@ -239,7 +349,7 @@ impl SettingsView {
                     });
                 },
             );
-            push(title, SettingRow::new(title, controls));
+            rows.push(row(title, SettingRow::new(title, controls)));
         }
 
         let title = "首页标签";
@@ -266,24 +376,9 @@ impl SettingsView {
                     });
                 },
             );
-            push(title, SettingRow::new(title, controls));
+            rows.push(row(title, SettingRow::new(title, controls)));
         }
 
-        let title = "“我的”默认子页";
-        if matches(card, title) || MineTab::all().any(|tab| matches(card, tab.label())) {
-            let start = navigation.mine_start;
-            let picker = choice(
-                "mine-start-page",
-                title,
-                MineTab::all().map(|tab| (tab, tab.label())),
-                (start, start.label()),
-                |view, tab, window, cx| {
-                    view.edit_settings(window, cx, |settings| settings.navigation.mine_start = tab)
-                },
-                cx,
-            );
-            push(title, SettingRow::new(title, picker));
-        }
         rows
     }
 }
@@ -293,6 +388,19 @@ mod tests {
     use super::*;
     use gpui_kit::{MouseButton, TestAppContext, TestDispatcher, component::Root, point};
     use ui_core::preferences::NavigationPrefs;
+
+    #[test]
+    fn last_choice_follows_the_visible_tabs_in_their_configured_order() {
+        let tabs = [(HomeTab::Popular, "热门"), (HomeTab::Recommend, "推荐")];
+        assert_eq!(
+            with_last_tab(tabs).collect::<Vec<_>>(),
+            [
+                (Some(HomeTab::Popular), "热门"),
+                (Some(HomeTab::Recommend), "推荐"),
+                (None, "上次选择")
+            ]
+        );
+    }
 
     #[derive(Default)]
     struct Navigation(NavigationPrefs);
