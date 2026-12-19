@@ -242,6 +242,30 @@ pub trait DesktopView: Render {
     fn open_target(&mut self, target: links::Target, window: &mut Window, cx: &mut Context<Self>);
 }
 
+#[cfg(unix)]
+fn listen_for_terminal_exit(cx: &mut App) {
+    use std::io::{self, IsTerminal};
+    use async_signal::{Signal, Signals};
+    use futures_util::StreamExt;
+
+    if !io::stdin().is_terminal() && !io::stdout().is_terminal() && !io::stderr().is_terminal() {
+        return;
+    }
+    let mut signals = match Signals::new([Signal::Int, Signal::Hup]) {
+        Ok(signals) => signals,
+        Err(error) => {
+            eprintln!("无法监听终端退出信号：{error}");
+            return;
+        }
+    };
+    cx.spawn(async move |cx| {
+        if let Some(Ok(_)) = signals.next().await {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
 impl<T: DesktopView> Desktop<T> {
     pub fn open(
         cx: &mut App,
@@ -292,6 +316,8 @@ impl<T: DesktopView> Desktop<T> {
             ),
         });
         cx.on_action(|_: &Quit, cx| cx.quit());
+        #[cfg(unix)]
+        listen_for_terminal_exit(cx);
         Self::attach(cx, background, build)
     }
 

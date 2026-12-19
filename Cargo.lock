@@ -6327,6 +6327,7 @@ version = "0.1.22"
 dependencies = [
  "app-core",
  "async-channel",
+ "async-signal",
  "block2 0.6.2",
  "dirs 5.0.1",
  "dispatch2",
