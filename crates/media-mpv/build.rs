@@ -47,6 +47,7 @@ fn prepare_mpv() {
     println!("cargo:rerun-if-changed={}", mpv::BUILD);
     println!("cargo:rerun-if-changed={}", mpv::PATCH);
     for name in [
+        "MACOSX_DEPLOYMENT_TARGET",
         "GILIGILI_PATCHED_LIBMPV",
         "GILIGILI_MPV_SOURCE",
         "GILIGILI_TEST_STOCK_LIBMPV",

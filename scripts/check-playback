@@ -57,3 +57,6 @@ fi
 ffmpeg -nostdin -loglevel error -y -f pulse -i "$PULSE_SINK.monitor" -t 1 "$results/audio.wav"
 check_audio
 wait_for_color b r
+if [[ $1 == flatpak ]]; then
+    timeout 10 "$@" bilibili://root
+fi

@@ -108,6 +108,7 @@ pub fn cached_library() -> Result<PathBuf> {
     digest.update(fs::read(BUILD)?);
     if cfg!(target_os = "macos") {
         digest.update(fs::read(PATCH)?);
+        digest.update(env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default());
     }
     let key = format!("{}-{}-{:x}", env::consts::OS, env::consts::ARCH, digest.finalize());
     let parent = root.join("GiliGili/libmpv");

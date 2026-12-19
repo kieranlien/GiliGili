@@ -46,6 +46,10 @@ fn frameworks(contents: &Path, binary: &Path) -> Result<()> {
         Some(path) => path,
         None => mpv::cached_library()?,
     };
+    let license = source.with_file_name("libmpv.LICENSE");
+    if license.is_file() {
+        fs::copy(license, contents.join("Resources/libmpv.LICENSE"))?;
+    }
     let dir = contents.join("Frameworks");
     fs::create_dir(&dir)?;
     let bundled = dir.join(LIBRARY);

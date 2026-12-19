@@ -96,7 +96,7 @@ impl Activation {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn file_url_path(uri: &str) -> io::Result<PathBuf> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "无法识别本地文件 URL");
     let authority = uri
