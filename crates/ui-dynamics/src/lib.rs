@@ -653,6 +653,8 @@ impl DynamicsView {
                 Body::Folded(topic, listing)
             }
         };
+        cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
+            .detach();
         let scroll = ScrollHandle::new();
         Self {
             body,

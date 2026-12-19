@@ -13,7 +13,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
-        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenuItem},
         tab::Tab,
     },
     div, linear_color_stop, linear_gradient,
@@ -25,7 +25,7 @@ use ui_core::snapshot::{Load, Read};
 use ui_library::relations_view::OwnRelationsTab;
 use ui_core::actions::ShareMessage;
 use ui_kit::{
-    gallery::{VideoCardMenu, VideoCreator},
+    gallery::{CardMenu, VideoCardMenu, VideoCreator},
     ui::{
         self,
         browse::CONTROL_HEIGHT,
@@ -724,19 +724,19 @@ impl SpaceView {
             let video = VideoCardMenu::from_link(link, &item.title, item.image.as_deref(), None);
             let target = link.clone();
             let palette = view.palette;
-            Some(VideoCardMenu::bind(
-                card.role(gpui_kit::accesskit::Role::Link)
-                    .aria_label(item.title.clone())
-                    .focusable()
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .hover(move |card| card.text_color(rgb(palette.accent)))
-                    .focus_visible(move |card| card.bg(palette.hover_fill()))
-                    .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Content(target.clone()))),
-                    ),
-                video,
-            ))
+            let card = card
+                .role(gpui_kit::accesskit::Role::Link)
+                .aria_label(item.title.clone())
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .hover(move |card| card.text_color(rgb(palette.accent)))
+                .focus_visible(move |card| card.bg(palette.hover_fill()))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Content(target.clone()))));
+            Some(match video {
+                Some(video) => video.attach(card, view.layout.scale, cx),
+                None => card.into_any_element(),
+            })
         }));
         (header, Some(div().child(section)))
     }
@@ -1168,6 +1168,12 @@ impl SpaceView {
                                 .child(ui::cover(Some(image), ObjectFit::Cover))
                         })
                     };
+                    let page_link = match &target {
+                        ItemTarget::Link(LinkTarget::Page(url) | LinkTarget::Short(url)) => {
+                            Some(url.to_string())
+                        }
+                        _ => None,
+                    };
                     let content = div()
                         .id(("space-item-content", index))
                         .text_color(rgb(self.palette.ink))
@@ -1181,6 +1187,9 @@ impl SpaceView {
                                 .p_3()
                                 .when(tab == SpaceTab::Uploads || upload_video || recent, |body| {
                                     body.p_2()
+                                })
+                                .when(video.is_some() || page_link.is_some(), |body| {
+                                    body.pr(ui::rem(24.))
                                 })
                                 .child(
                                     div()
@@ -1228,14 +1237,19 @@ impl SpaceView {
                                     ItemTarget::None => {}
                                 }))
                         });
-                    let content = if let Some(share) = share {
-                        content
-                            .context_menu(move |menu, _, _| {
-                                menu.menu("分享至站内私信", Box::new(ShareMessage(share.clone())))
-                            })
-                            .into_any_element()
+                    let content = if let Some(video) = video {
+                        video.attach(content, self.layout.scale, cx)
+                    } else if let Some(link) = page_link {
+                        CardMenu::new(None, move |mut menu, _, _| {
+                            if let Some(share) = &share {
+                                menu =
+                                    menu.menu("分享至站内私信", Box::new(ShareMessage(share.clone())));
+                            }
+                            menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
+                        })
+                        .attach(content)
                     } else {
-                        VideoCardMenu::bind(content, video)
+                        content.into_any_element()
                     };
                     let colors = if tab == SpaceTab::Uploads || upload_video || recent {
                         Some(self.palette.card_colors())

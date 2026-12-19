@@ -9,7 +9,7 @@ use gpui_kit::{
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
-        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -21,7 +21,7 @@ use ui_core::services::CurrentSettings;
 use ui_core::watch_sync::{self, Status};
 
 use ui_kit::{
-    gallery::{VideoCardAction, VideoCardMenu, VideoCardWrite, VideoCreator},
+    gallery::{CardMenu, CardRemoval, VideoCardMenu, VideoCreator},
     ui::{
         self, AuthGateEmptyState,
         browse::{CONTROL_HEIGHT, FilterBar},
@@ -462,7 +462,13 @@ impl LibraryView {
                 width,
                 view.palette,
             );
-            Some(view.entry_link(content, item, cx))
+            let content = view.entry_link(content, item, cx);
+            let (menu, actions) = view.entry_controls(item, cx);
+            let content = content.when_some(actions, |card, actions| actions.attach(card, view.palette));
+            Some(match menu {
+                Some(menu) => menu.attach(content),
+                None => content.into_any_element(),
+            })
         }))
     }
 
@@ -590,8 +596,17 @@ impl LibraryView {
         } else {
             thumbnail(image, item.duration, item.progress, self.palette)
         };
+        let (menu, actions) = self.entry_controls(item, cx);
         let row = VideoRow::new(("library-entry", index), self.layout, metrics, self.palette)
-            .compact(history || !grid);
+            .compact(history || !grid)
+            .menu(menu)
+            .actions(actions.map(|actions| {
+                if grid {
+                    actions
+                } else {
+                    actions.fade_on_hover(self.hovered == Some(index))
+                }
+            }));
         let mut subtitle = item.subtitle.clone();
         if !grid && let Some(progress) = &progress {
             if !subtitle.is_empty() {
@@ -601,7 +616,7 @@ impl LibraryView {
         }
         let content = row.content(&item.title, &subtitle, Some(cover));
         let content = if self.selection.is_some() {
-            content.into_any_element()
+            content
         } else {
             self.entry_link(content, item, cx)
         };
@@ -614,16 +629,8 @@ impl LibraryView {
             )
         });
         let metadata = if history && grid { None } else { viewed };
-        let actions = self.entry_actions(item, cx).map(|actions| {
-            if !grid {
-                actions.fade_on_hover(self.hovered == Some(index))
-            } else {
-                actions
-            }
-        });
         row.metadata(metadata.into_iter().chain(progress.filter(|_| !history && grid)))
             .selection(selection)
-            .actions(actions)
             .render(content)
             .when(!grid, |row| {
                 row.on_hover(cx.listener(move |view, &hovered, _, cx| {
@@ -635,7 +642,37 @@ impl LibraryView {
             })
     }
 
-    fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> AnyElement {
+    fn entry_controls(
+        &self,
+        item: &ListItem,
+        cx: &Context<Self>,
+    ) -> (Option<CardMenu>, Option<RowActions>) {
+        if self.selection.is_some() {
+            return (None, None);
+        }
+        let video = self.entry_video(item, cx);
+        let remove = self.entry_removal(item, cx);
+        let quick = video.as_ref().map(|video| match self.list {
+            LibraryList::History => video.later(cx).button().into_any_element(),
+            LibraryList::WatchLater => {
+                let prefs = &cx.global::<CurrentSettings>().0.video;
+                let quick_folder = self
+                    .account
+                    .as_ref()
+                    .filter(|_| prefs.quick_favorite)
+                    .and_then(|account| prefs.default_folders.get(&account.uid).copied());
+                video.favorite_button(quick_folder, self.actions.working(), cx)
+            }
+        });
+        let actions = (quick.is_some() || remove.is_some()).then(|| {
+            RowActions::default()
+                .children(quick)
+                .children(remove.as_ref().map(CardRemoval::button))
+        });
+        (CardMenu::managed(video, item.target.as_ref(), remove), actions)
+    }
+
+    fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> Stateful<Div> {
         let accent = rgb(self.palette.accent);
         let hover = self.palette.hover_fill();
         let action = item.target.clone().map(|target| LibraryEvent::Open {
@@ -643,17 +680,8 @@ impl LibraryView {
             progress: item.progress,
             play_now: false,
         });
-        let play = action.clone();
         let busy = self.actions.working();
-        let video = item.target.as_ref().and_then(|target| {
-            VideoCardMenu::from_link(
-                target,
-                &item.title,
-                item.cover.as_deref(),
-                VideoCreator::known(item.owner_id, &item.subtitle),
-            )
-        });
-        let content = content.when_some(action.filter(|_| !busy), |content, action| {
+        content.when_some(action.filter(|_| !busy), |content, action| {
             content
                 .role(Role::Link)
                 .aria_label(item.title.clone())
@@ -663,101 +691,51 @@ impl LibraryView {
                 .hover(move |content| content.text_color(accent))
                 .focus_visible(move |content| content.bg(hover).text_color(accent))
                 .on_click(cx.listener(move |view, _, _, cx| view.open_item(action.clone(), cx)))
-        });
-        match (video, self.list) {
-            (Some(video), list) => {
-                let video = video.on_play(cx.listener(move |view, _, _, cx| {
-                    if let Some(LibraryEvent::Open { target, progress, .. }) = &play
-                        && !view.actions.working()
-                    {
+        })
+    }
+
+    fn entry_video(&self, item: &ListItem, cx: &Context<Self>) -> Option<VideoCardMenu> {
+        let target = item.target.as_ref()?;
+        let video = VideoCardMenu::from_link(
+            target,
+            &item.title,
+            item.cover.as_deref(),
+            VideoCreator::known(item.owner_id, &item.subtitle),
+        )?;
+        let target = target.clone();
+        let progress = item.progress;
+        let video =
+            video
+                .metrics(item.duration, None, None)
+                .on_play(cx.listener(move |view, _, _, cx| {
+                    if !view.actions.working() {
                         view.open_item(
-                            LibraryEvent::Open {
-                                target: target.clone(),
-                                progress: *progress,
-                                play_now: true,
-                            },
+                            LibraryEvent::Open { target: target.clone(), progress, play_now: true },
                             cx,
                         );
                     }
                 }));
-                let video = match list {
-                    LibraryList::WatchLater => {
-                        let remove = self.remove_later_item(item, cx);
-                        video.watch_later_item(true, remove)
-                    }
-                    LibraryList::History => video,
-                };
-                VideoCardMenu::bind(content, Some(video))
-            }
-            (None, LibraryList::WatchLater) if matches!(item.key, Some(ListKey::WatchLater(_))) => {
-                let remove = self.remove_later_item(item, cx);
-                content
-                    .focusable()
-                    .tab_stop(true)
-                    .context_menu(move |menu, _, _| menu.item(remove()))
-                    .into_any_element()
-            }
-            (None, _) => content.into_any_element(),
-        }
+        Some(match self.list {
+            LibraryList::WatchLater => video.in_watch_later(),
+            LibraryList::History => video,
+        })
     }
 
-    fn entry_actions(&self, item: &ListItem, cx: &Context<Self>) -> Option<RowActions> {
-        if self.selection.is_some() {
-            return None;
-        }
+    fn entry_removal(&self, item: &ListItem, cx: &Context<Self>) -> Option<CardRemoval> {
         let (label, change) = match item.key.clone()? {
             ListKey::WatchLater(aid) => ("从稍后再看移除", Change::RemoveLater(vec![aid])),
             ListKey::History(key) => ("删除此条观看记录", Change::RemoveHistory(vec![key])),
         };
-        let mut actions = RowActions::default();
-        if matches!(self.list, LibraryList::History)
-            && self.layout == MediaLayout::List
-            && let Some(
-                app_core::links::LinkTarget::Video(link)
-                | app_core::links::LinkTarget::VideoComment(link, _),
-            ) = &item.target
-        {
-            let action = VideoCardAction::Write(
-                VideoCardWrite::WatchLater(link.id.clone()),
-                ui_core::accounts::AccountChanges::revision(cx, app_core::accounts::Purpose::Main),
-                None,
-            );
-            actions = actions.child(
-                icon_button("history-add-later", IconName::Clock, "加入稍后再看")
-                    .disabled(self.actions.working())
-                    .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx)),
-            );
-        }
-        Some(
-            actions.child(
-                icon_button("delete-library-entry", IconName::Trash, label)
-                    .disabled(self.actions.working())
-                    .on_click(
-                        cx.listener(move |view, _, window, cx| view.change(change.clone(), window, cx)),
-                    ),
-            ),
-        )
-    }
-
-    fn remove_later_item(
-        &self,
-        item: &ListItem,
-        cx: &Context<Self>,
-    ) -> impl Fn() -> PopupMenuItem + use<> {
-        let aid = match item.key {
-            Some(ListKey::WatchLater(aid)) => Some(aid),
-            _ => None,
-        };
-        let disabled = self.actions.working() || aid.is_none();
-        let view = cx.weak_entity();
-        move || {
-            menu_item(&view, "从稍后再看移除", disabled, move |view, window, cx| {
-                if let Some(aid) = aid {
-                    view.change(Change::RemoveLater(vec![aid]), window, cx);
+        let revision = self.account_revision;
+        Some(CardRemoval::new(
+            label,
+            self.actions.working(),
+            cx.listener(move |view, _, window, cx| {
+                if view.selection.is_none() && view.account_revision == revision {
+                    view.change(change.clone(), window, cx);
                 }
-            })
-            .danger()
-        }
+            }),
+        ))
     }
 
     fn append_status(&self, cx: &Context<Self>) -> Option<Div> {

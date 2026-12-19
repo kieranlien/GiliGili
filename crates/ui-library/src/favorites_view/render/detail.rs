@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use ui_core::services::CurrentSettings;
 use ui_kit::{
-    gallery::VideoCreator,
+    gallery::{CardMenu, CardRemoval, VideoCreator},
     ui::{
         self,
         browse::CONTROL_HEIGHT,
@@ -37,7 +37,7 @@ use ui_kit::{
 
 use super::{DetailOrigin, FavoritesEvent, FavoritesView, Location, MediaLayout, Resources, bar};
 use crate::{
-    favorites_view::{Confirmation, Panel, SearchScope},
+    favorites_view::{Panel, SearchScope},
     relative_date,
 };
 
@@ -265,10 +265,9 @@ impl FavoritesView {
                                 }),
                         )
                         .item(PopupMenuItem::new("清除失效内容").icon(IconName::Delete).on_click(
-                            move |_, _, cx| {
+                            move |_, window, cx| {
                                 let _ = clean_view.update(cx, |view, cx| {
-                                    view.panel = Some(Panel::Confirm(Confirmation::Clean(folder)));
-                                    cx.notify();
+                                    view.confirm_cleanup(folder, window, cx);
                                 });
                             },
                         ));
@@ -356,8 +355,8 @@ impl FavoritesView {
             bar.action(self.transfer_menu(folder, Transfer::Move, cx)).remove(
                 batch_remove("remove-favorite-resources", "移除", self.palette, cx)
                     .disabled(busy || count == 0)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.confirm_resource_removal(folder, view.selected_resources(), cx);
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.confirm_resource_removal(folder, view.selected_resources(), window, cx);
                     })),
             )
         } else {
@@ -464,8 +463,22 @@ impl FavoritesView {
                 } else {
                     thumbnail(div().size_full().bg(rgb(view.palette.surface)), None, None, view.palette)
                 };
-                let row =
+                let mut row =
                     VideoRow::new(("favorite-resource", index), view.layout, metrics, view.palette);
+                if !selecting && view.panel.is_none() {
+                    let video = view
+                        .video_menu(&item.title, item.cover.as_deref(), &event, creator, cx)
+                        .map(|video| video.metrics(item.duration, item.views, None));
+                    let remove = view.resource_removal(item, cx);
+                    if video.is_some() || remove.is_some() {
+                        row = row.actions(Some(
+                            RowActions::default()
+                                .children(video.as_ref().map(|video| video.later(cx).button()))
+                                .children(remove.as_ref().map(CardRemoval::button)),
+                        ));
+                    }
+                    row = row.menu(CardMenu::managed(video, item.target.as_ref(), remove));
+                }
                 let plays = item.views.map(|views| format!("{}播放", ui::abbreviated_count(views)));
                 let (row, link) = if grid_mode {
                     let row = row.natural_title();
@@ -492,7 +505,7 @@ impl FavoritesView {
                         link,
                     )
                 };
-                let link = view.card_link(link, &item.title, item.cover.as_deref(), event, creator, cx);
+                let link = view.card_link(link, &item.title, event, cx);
                 let selection = item.id.filter(|_| selecting && view.can_select_resources()).map(|id| {
                     let checked = view
                         .batch_selection
@@ -507,44 +520,21 @@ impl FavoritesView {
                         }),
                     )
                 });
-                Some(
-                    row.selection(selection)
-                        .actions(view.resource_actions(item, cx))
-                        .render(link)
-                        .into_any_element(),
-                )
+                Some(row.selection(selection).render(link).into_any_element())
             },
         ))
     }
 
-    fn resource_actions(&self, item: &FavoriteResource, cx: &Context<Self>) -> Option<RowActions> {
-        if self.batch_selection.is_some() || self.panel.is_some() || !self.location.public() {
-            return None;
-        }
-        let remove = self.folder_id().zip(item.id).filter(|_| self.owned_folder().is_some());
-        let watch_later = match &item.target {
-            Some(LinkTarget::Video(link)) => {
-                let video = link.id.clone();
-                Some(
-                    icon_button("favorite-watch-later", IconName::Clock, "加入稍后再看")
-                        .disabled(self.busy())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.add_watch_later(video.clone(), window, cx)
-                        })),
-                )
-            }
-            _ => None,
-        };
-        let remove =
-            remove.map(|(folder, id)| {
-                icon_button("favorite-remove-resource", IconName::Trash, "移出收藏夹")
-                    .disabled(self.busy())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.confirm_resource_removal(folder, vec![id], cx)
-                    }))
-            });
-        (watch_later.is_some() || remove.is_some())
-            .then(|| RowActions::default().children(watch_later).children(remove))
+    fn resource_removal(&self, item: &FavoriteResource, cx: &Context<Self>) -> Option<CardRemoval> {
+        let folder = self.owned_folder()?.id;
+        let id = item.id?;
+        Some(CardRemoval::new(
+            "移出收藏夹",
+            self.busy(),
+            cx.listener(move |view, _, window, cx| {
+                view.confirm_resource_removal(folder, vec![id], window, cx);
+            }),
+        ))
     }
 }
 

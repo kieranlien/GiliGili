@@ -704,7 +704,6 @@ impl MainView {
             _ => None,
         };
         if previous.main != revision.main {
-            self.home_feeds.actions.later = Default::default();
             self.home_feeds.platform_request = None;
             self.publish_blocks(PlatformBlocks::default(), cx);
             self.refresh_platform_blocks(cx);

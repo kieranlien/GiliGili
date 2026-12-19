@@ -1,14 +1,9 @@
-use std::{
-    collections::{HashSet, VecDeque},
-    num::NonZeroU64,
-    rc::Rc,
-};
+use std::{num::NonZeroU64, rc::Rc};
 
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
     feed::{AppFeedback, CardTarget, FeedbackReason, Source},
-    links::VideoId,
 };
 use gpui_kit::{
     Context, Task, Window,
@@ -18,8 +13,6 @@ use gpui_kit::{
         notification::{Notification, NotificationDelivery},
     },
 };
-
-use ui_core::accounts::VideoIdentity;
 
 use crate::{
     LocalHistory, MainView,
@@ -60,44 +53,8 @@ struct Receipt {
 
 #[derive(Default)]
 pub(super) struct CardActions {
-    pub(super) later: WatchLater,
     work: Option<Task<()>>,
     undo: Vec<Rc<Receipt>>,
-}
-
-#[derive(Default)]
-pub(super) struct WatchLater {
-    added: VecDeque<VideoId>,
-    pending: HashSet<VideoId>,
-}
-
-impl WatchLater {
-    pub(super) fn added(&self, id: &VideoId) -> bool {
-        self.added.contains(id)
-    }
-
-    pub(super) fn pending(&self, id: &VideoId) -> bool {
-        self.pending.contains(id)
-    }
-
-    fn begin(&mut self, id: &VideoId, add: bool) -> bool {
-        self.added(id) != add && self.pending.insert(id.clone())
-    }
-
-    fn finish(&mut self, id: VideoId, add: bool, success: bool) {
-        self.pending.remove(&id);
-        if !success {
-            return;
-        }
-        if add {
-            if self.added.len() == super::MAX_FEED_CARDS {
-                self.added.pop_front();
-            }
-            self.added.push_back(id);
-        } else {
-            self.added.retain(|saved| *saved != id);
-        }
-    }
 }
 
 impl CardActions {
@@ -126,50 +83,6 @@ impl MainView {
         }
         window.push_notification("账号已切换，请重新打开卡片菜单。", cx);
         false
-    }
-
-    pub(super) fn set_feed_watch_later(
-        &mut self,
-        id: VideoId,
-        aid: Option<NonZeroU64>,
-        add: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let api = crate::application(cx);
-        let identity = match VideoIdentity::required(&api) {
-            Ok(identity) => identity,
-            Err(error) => {
-                window.push_notification(error.to_string(), cx);
-                return;
-            }
-        };
-        if !self.home_feeds.actions.later.begin(&id, add) {
-            return;
-        }
-        let revision = AccountRevision::read(cx).main;
-        cx.spawn_in(window, async move |view, cx| {
-            let video = id.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.set_watch_later(&video, aid, &identity.account(), add) })
-                .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                if revision != AccountRevision::read(cx).main {
-                    return;
-                }
-                view.home_feeds.actions.later.finish(id, add, result.is_ok());
-                match result {
-                    Ok(()) => window.push_notification(
-                        Notification::success(if add { "已加入" } else { "已移除" }).id::<WatchLater>(),
-                        cx,
-                    ),
-                    Err(error) => window.push_notification(error.to_string(), cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn hide_creator(
@@ -389,31 +302,4 @@ impl MainView {
         self.home_feeds.actions.work = Some(task);
         cx.notify();
     }
-}
-
-#[test]
-fn watch_later_changes_only_after_success_and_ignores_duplicate_clicks() {
-    let mut actions = CardActions::default();
-    let id = VideoId::Av(NonZeroU64::MIN);
-    assert!(actions.later.begin(&id, true));
-    assert!(!actions.pending());
-    assert!(actions.later.pending(&id));
-    assert!(!actions.later.begin(&id, true));
-    actions.later.finish(id.clone(), true, false);
-    assert!(!actions.later.added(&id));
-
-    assert!(actions.later.begin(&id, true));
-    actions.later.finish(id.clone(), true, true);
-    assert!(actions.later.added(&id));
-    assert!(!actions.later.pending(&id));
-    assert!(!actions.later.begin(&id, true));
-
-    assert!(actions.later.begin(&id, false));
-    assert!(!actions.later.begin(&id, false));
-    actions.later.finish(id.clone(), false, false);
-    assert!(actions.later.added(&id));
-
-    assert!(actions.later.begin(&id, false));
-    actions.later.finish(id.clone(), false, true);
-    assert!(!actions.later.added(&id));
 }

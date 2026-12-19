@@ -895,14 +895,16 @@ impl DetailView {
                     })
                 }));
             let data = card.clone();
-            VideoCardMenu::bind(
-                element,
-                Some(video.on_play(cx.listener(move |_, _, _, cx| {
-                    cx.emit(OpenRelated {
-                        card: data.clone(),
-                        action: site.action(RelatedAction::Play),
-                    })
-                }))),
+            let video = video.on_play(cx.listener(move |_, _, _, cx| {
+                cx.emit(OpenRelated {
+                    card: data.clone(),
+                    action: site.action(RelatedAction::Play),
+                })
+            }));
+            video.attach(
+                element.pr(ui::rem(38.)),
+                cx.global::<ui_core::services::CurrentSettings>().0.scale(),
+                cx,
             )
         };
         let list = related_list().when_some(selected, |list, index| {

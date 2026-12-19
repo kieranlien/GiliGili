@@ -341,6 +341,8 @@ impl SpaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
+            .detach();
         let input = cx.new(|cx| InputState::new(window, cx));
         let input_events = cx.subscribe_in(&input, window, |view, _, event, _, cx| {
             if matches!(event, InputEvent::Blur) && view.input.read(cx).value().trim().is_empty() {

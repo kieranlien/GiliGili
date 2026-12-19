@@ -215,6 +215,18 @@ impl LibraryView {
     }
 
     fn create(visit: LibraryVisit, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let previous = visit.history.as_ref().map(|(uid, _)| *uid);
+        let mut view = Self::new(visit, preview, window, cx);
+        if matches!(view.list, LibraryList::History) {
+            watch_sync::refresh(false, cx);
+        }
+        view.load_first_page(&[], previous, LoadMode::Open, false, cx);
+        view
+    }
+
+    fn new(visit: LibraryVisit, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
+            .detach();
         let LibraryVisit { list, input, keyword, watch_later, history, layout } = visit;
         let (search, _search_events) = {
             let input = cx.new(|cx| {
@@ -235,11 +247,9 @@ impl LibraryView {
         };
         let _watch_sync_events = matches!(list, LibraryList::History).then(|| {
             let sync = watch_sync::global(cx).clone();
-            watch_sync::refresh(false, cx);
             cx.observe(&sync, |_, _, cx| cx.notify())
         });
-        let previous = history.as_ref().map(|(uid, _)| *uid);
-        let mut view = Self {
+        Self {
             preview,
             revalidation: None,
             last_checked: std::time::Instant::now(),
@@ -264,9 +274,7 @@ impl LibraryView {
             scroll: ScrollHandle::new(),
             palette: Palette::LIGHT,
             width: 720.,
-        };
-        view.load_first_page(&[], previous, LoadMode::Open, false, cx);
-        view
+        }
     }
 
     pub fn preview(list: LibraryList, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -652,6 +660,100 @@ mod tests {
             items,
             next: NonZeroU32::new(next).map(Cursor::Page),
             categories: None,
+        }
+    }
+
+    #[test]
+    fn library_cards_share_removal_without_activating_the_video() {
+        use gpui_kit::{
+            TestAppContext, TestDispatcher,
+            base::test_support::find,
+            component::{Root, WindowExt},
+        };
+        use ui_core::{incognito::Incognito, services::CurrentSettings};
+
+        for (list, quick, label) in [
+            (LibraryList::WatchLater, "card-favorite", "从稍后再看移除"),
+            (LibraryList::History, "watch-later", "删除此条观看记录"),
+        ] {
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_global(CurrentSettings(Default::default()));
+                cx.set_global(Incognito::Temporary);
+                watch_sync::init(cx);
+            });
+            let mut library = None;
+            let (_, cx) = app.add_window_view(|window, cx| {
+                window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
+                let view = cx.new(|cx| {
+                    let mut view = LibraryView::new(LibraryVisit::new(list), true, window, cx);
+                    view.account = Some(LibraryAccount {
+                        uid: NonZeroU64::MIN,
+                        cookie: HeaderValue::from_static(""),
+                        csrf: None,
+                    });
+                    let mut page = page(1..=1, 0);
+                    if matches!(list, LibraryList::History) {
+                        page.items[0].key = Some(ListKey::History(app_core::list::HistoryKey {
+                            business: "archive".into(),
+                            kid: NonZeroU64::MIN,
+                        }));
+                    }
+                    view.contents =
+                        Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
+                    view
+                });
+                cx.subscribe(&view, |_, _, event, _| {
+                    assert!(!matches!(event, LibraryEvent::Open { .. }));
+                })
+                .detach();
+                library = Some(view.clone());
+                Root::new(view, window, cx)
+            });
+            let library = library.unwrap();
+            for layout in [None, Some(MediaLayout::Grid), Some(MediaLayout::List)] {
+                library.update(cx, |view, cx| {
+                    view.preview = layout.is_none();
+                    view.layout = layout.unwrap_or_default();
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let remove = cx.update(|window, _| {
+                    let remove = find(window, &[], &"card-remove".into()).expect("removal button");
+                    assert_eq!(remove.label(), Some(label));
+                    let quick = find(window, &[], &quick.into()).expect("quick action");
+                    assert!(quick.bounds().right() <= remove.bounds().left());
+                    assert!(find(window, &[], &"card-more".into()).is_some());
+                    remove.bounds().center()
+                });
+                if layout.is_none() {
+                    let cover = remove - gpui_kit::point(gpui_kit::px(72.), gpui_kit::px(0.));
+                    cx.simulate_mouse_move(cover, None, Default::default());
+                    cx.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                        assert!(window.painted_quads().iter().any(|quad| {
+                            quad.bounds.contains(&remove.scale(window.scale_factor()))
+                                && quad.background == Palette::LIGHT.card_action_fill().into()
+                        }));
+                    });
+                }
+                cx.simulate_mouse_move(remove, None, Default::default());
+                cx.simulate_click(remove, Default::default());
+                cx.run_until_parked();
+                cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+                library.update(cx, |view, _| assert!(!view.actions.working()));
+            }
+            library.update(cx, |view, cx| view.set_selection_mode(true, cx));
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                for id in [quick, "card-remove", "card-more"] {
+                    assert!(find(window, &[], &id.into()).is_none());
+                }
+            });
         }
     }
 

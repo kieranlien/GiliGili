@@ -23,7 +23,7 @@ use app_core::{
         FolderChange, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE, ResourceId, SubscriptionId,
         Transfer,
     },
-    links::{LinkTarget, VideoId, VideoLink},
+    links::{LinkTarget, VideoLink},
     list::ListAction,
     pgc::FollowStatus,
     pgc_browse::{BrowseKind, FollowChange},
@@ -44,7 +44,7 @@ use ui_core::accounts::VideoIdentity;
 use ui_core::snapshot::{LoadMode, Read, publish_follow_change};
 use ui_core::accounts::AccountChanges;
 use ui_core::incognito::Incognito;
-use ui_kit::ui::{Palette, page::MediaLayout};
+use ui_kit::ui::{self, ConfirmAction, Palette, page::MediaLayout};
 
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
@@ -292,14 +292,6 @@ enum Panel {
         folder: NonZeroU64,
         text: Entity<InputState>,
     },
-    Confirm(Confirmation),
-}
-
-#[derive(Clone)]
-enum Confirmation {
-    Clean(NonZeroU64),
-    Remove { folder: NonZeroU64, resources: Vec<ResourceId> },
-    DeleteNotes { kind: NoteKind, ids: Vec<NonZeroU64> },
 }
 
 fn write_folder_change(
@@ -316,18 +308,6 @@ fn write_folder_change(
     if let Some(mut folders) = snapshot.read(store).into_value().or(fallback) {
         change.apply(&mut folders);
         snapshot.write_at(store, revision, &folders);
-    }
-}
-
-impl Confirmation {
-    fn title(&self) -> &'static str {
-        match self {
-            Self::Clean(_) => "清除收藏夹内的失效内容？",
-            Self::Remove { resources, .. } if resources.len() == 1 => "从收藏夹移除这项内容？",
-            Self::Remove { .. } => "移除所选收藏？",
-            Self::DeleteNotes { ids, .. } if ids.len() == 1 => "删除这条笔记？",
-            Self::DeleteNotes { .. } => "删除所选笔记？",
-        }
     }
 }
 
@@ -433,6 +413,8 @@ impl FavoritesView {
     }
 
     pub fn restore(visit: FavoritesVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
+            .detach();
         let FavoritesVisit { mut location, mut options } = visit;
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let same_account = revision == options.revision;
@@ -1216,33 +1198,68 @@ impl FavoritesView {
         selected.into_iter().map(|(id, _)| *id).collect()
     }
 
-    fn add_watch_later(&mut self, video: VideoId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.uid.is_none() {
-            cx.emit(FavoritesEvent::SignIn);
+    fn confirm_removal(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        title: impl Into<gpui_kit::SharedString>,
+        detail: Option<&'static str>,
+        label: &'static str,
+        submit: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.busy() {
             return;
         }
-        self.run(
-            window,
-            cx,
-            move |api, account| {
-                let account =
-                    account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
-                api.add_watch_later(account.mid, account.cookie, account.csrf()?, &video)
-            },
-            |_, (), window, cx| window.push_notification("已加入稍后再看", cx),
-        );
+        let revision = self.revision;
+        let folder = self.folder_id();
+        let tab = self.tab;
+        let notes = self.notes;
+        let answer =
+            ui::confirm(window, cx, title, detail.map(Into::into), ConfirmAction::Danger(label));
+        cx.spawn_in(window, async move |view, cx| {
+            if answer.recv().await != Ok(true) {
+                return;
+            }
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.revision == revision
+                    && revision == AccountChanges::revision(cx, Purpose::Main)
+                    && view.folder_id() == folder
+                    && view.tab == tab
+                    && view.notes == notes
+                {
+                    submit(view, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn confirm_resource_removal(
-        &mut self,
+        &self,
         folder: NonZeroU64,
         resources: Vec<ResourceId>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !resources.is_empty() {
-            self.panel = Some(Panel::Confirm(Confirmation::Remove { folder, resources }));
-            cx.notify();
+        let count = resources.len();
+        if count == 0 || self.folder_id() != Some(folder) || self.owned_folder().is_none() {
+            return;
         }
+        self.confirm_removal(
+            window,
+            cx,
+            format!("从收藏夹移除 {count} 项内容？"),
+            Some("其他收藏夹中的收藏会保留。"),
+            "移除",
+            move |view, window, cx| {
+                view.change(window, cx, format!("已移除 {count} 项收藏"), move |api, account| {
+                    api.favorites()
+                        .set_favorite_resources(account, &resources, &[], &[folder])?;
+                    api.invalidate_folders(account.mid, &[folder]);
+                    Ok(())
+                });
+            },
+        );
     }
 
     fn toggle_note(&mut self, id: NonZeroU64, cx: &mut Context<Self>) {
@@ -1252,9 +1269,29 @@ impl FavoritesView {
         cx.notify();
     }
 
-    fn confirm_note_deletion(&mut self, kind: NoteKind, ids: Vec<NonZeroU64>, cx: &mut Context<Self>) {
-        self.panel = Some(Panel::Confirm(Confirmation::DeleteNotes { kind, ids }));
-        cx.notify();
+    fn confirm_note_deletion(
+        &self,
+        kind: NoteKind,
+        ids: Vec<NonZeroU64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = ids.len();
+        if count == 0 {
+            return;
+        }
+        self.confirm_removal(
+            window,
+            cx,
+            format!("删除 {count} 条笔记？"),
+            Some("此操作无法撤销。"),
+            "删除",
+            move |view, window, cx| {
+                view.change(window, cx, format!("已删除 {count} 条笔记"), move |api, account| {
+                    api.favorite_categories().delete_notes(account, kind, &ids)
+                });
+            },
+        );
     }
 
     fn transfer(
@@ -1440,26 +1477,17 @@ impl FavoritesView {
     fn confirm_folder_deletion(&self, id: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self
             .owned_folder()
-            .filter(|folder| folder.id == id && !folder.is_default())
+            .filter(|folder| self.folder_id() == Some(id) && folder.id == id && !folder.is_default())
         else {
             return;
         };
-        let revision = self.revision;
-        let answer = ui_kit::ui::confirm(
+        self.confirm_removal(
             window,
             cx,
             format!("删除收藏夹「{}」？", folder.title),
-            Some("此操作无法撤销。".into()),
-            ui_kit::ui::ConfirmAction::Danger("删除"),
-        );
-        cx.spawn_in(window, async move |view, cx| {
-            if answer.recv().await != Ok(true) {
-                return;
-            }
-            let _ = view.update_in(cx, |view, window, cx| {
-                if view.revision != revision || view.folder_id() != Some(id) {
-                    return;
-                }
+            Some("此操作无法撤销。"),
+            "删除",
+            move |view, window, cx| {
                 view.change_directory(
                     window,
                     cx,
@@ -1479,37 +1507,33 @@ impl FavoritesView {
                         }
                     },
                 );
-            });
-        })
-        .detach();
+            },
+        );
     }
 
-    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Panel::Confirm(confirm)) = &self.panel else {
+    fn confirm_cleanup(&self, folder: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_id() != Some(folder) || self.owned_folder().is_none() {
             return;
-        };
-        let confirm = confirm.clone();
-        let receipt = match &confirm {
-            Confirmation::Clean(_) => "已清除收藏夹中的失效内容".into(),
-            Confirmation::Remove { resources, .. } => format!("已移除 {} 项收藏", resources.len()),
-            Confirmation::DeleteNotes { ids, .. } => format!("已删除 {} 条笔记", ids.len()),
-        };
-        self.change(window, cx, receipt, move |api, account| match confirm {
-            Confirmation::Clean(id) => {
-                api.favorites().clean_favorite_folder(account, id)?;
-                api.invalidate_folders(account.mid, &[id]);
-                Ok(())
-            }
-            Confirmation::Remove { folder, resources } => {
-                api.favorites()
-                    .set_favorite_resources(account, &resources, &[], &[folder])?;
-                api.invalidate_folders(account.mid, &[folder]);
-                Ok(())
-            }
-            Confirmation::DeleteNotes { kind, ids } => {
-                api.favorite_categories().delete_notes(account, kind, &ids)
-            }
-        });
+        }
+        self.confirm_removal(
+            window,
+            cx,
+            "清除当前收藏夹中的所有失效内容？",
+            None,
+            "清除",
+            move |view, window, cx| {
+                view.change(
+                    window,
+                    cx,
+                    "已清除收藏夹中的失效内容".into(),
+                    move |api, account| {
+                        api.favorites().clean_favorite_folder(account, folder)?;
+                        api.invalidate_folders(account.mid, &[folder]);
+                        Ok(())
+                    },
+                );
+            },
+        );
     }
 }
 

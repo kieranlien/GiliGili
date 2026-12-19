@@ -734,6 +734,8 @@ impl DetailView {
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let sponsor = cx.observe(&ui_core::sponsor::connection(cx), Self::sponsor_changed);
         let cloud_history = watch_sync::global(cx).clone();
+        cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
+            .detach();
         let watched_events = [
             cx.observe_global::<ui_core::danmaku::RuleSync>(Self::cloud_rules_changed),
             cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {

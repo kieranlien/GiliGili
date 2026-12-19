@@ -517,6 +517,8 @@ impl SearchView {
     }
 
     pub fn new(window: &mut Window, settings: &Settings, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
+            .detach();
         let (input, browse_hints) = BrowseHints::input(PLACEHOLDER, window, cx);
         let input_events = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => view.submit(window, cx),

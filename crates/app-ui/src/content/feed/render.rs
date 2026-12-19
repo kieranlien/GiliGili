@@ -9,12 +9,11 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, FontWeight, Pixels, Window,
+    AnyElement, Context, Div, FontWeight, Pixels, Window,
     assets::IconName,
     component::{
-        Disableable,
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        menu::{PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -24,7 +23,7 @@ use gpui_kit::{
 use crate::{
     InterfaceFonts, MainView, PageState,
     content::{CardGrid, PaginationTrigger, plain_browse_grid},
-    gallery::{VideoCardMenu, VideoCreator, VideoTile},
+    gallery::{CardMenu, CardOverlay, LaterAction, VideoCardMenu, VideoCreator, VideoTile},
     navigation::HomeTab,
     shortcuts::GridCommand,
     ui::{
@@ -356,7 +355,6 @@ impl MainView {
                                     },
                                     card,
                                     palette,
-                                    window,
                                     cx,
                                 )
                             })
@@ -519,7 +517,6 @@ impl MainView {
         input: FeedCard<'_>,
         layout: VideoTile,
         palette: Palette,
-        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let FeedCard {
@@ -538,19 +535,11 @@ impl MainView {
             CardTarget::Video(id) => {
                 let (menu, later) = self.feed_video_menu(feed, card, id, cx);
                 let preview = self.home_feeds.preview.as_ref().filter(|preview| preview.id == *id);
-                let later = later
-                    .button(scale)
-                    .when(window.last_input_was_touch(), |button| button.min_w(px(36.)).min_h(px(36.)))
-                    .track_focus(&focus.later)
-                    .bg(rgb(palette.popover))
-                    .border_1()
-                    .border_color(palette.panel_border());
+                let later = later.overlay(scale).with_focus(&focus.play, &focus.later);
                 (Some(menu), preview.map(|preview| preview.frame.clone()), Some(later))
             }
             _ => (None, None, None),
         };
-        let keyboard_focus = window.last_input_was_keyboard()
-            && (focus.play.is_focused(window) || focus.later.is_focused(window));
         let date = match feed {
             Feed::Recommended(Source::Web | Source::Desktop) if width >= 350. * scale => card
                 .published
@@ -592,6 +581,7 @@ impl MainView {
         };
         let shared = Rc::new(card.clone());
         let hover_card = shared.clone();
+        let menu = CardMenu::new(video, self.card_menu_items(feed, shared, cx));
         let hover_end = hover_card.clone();
         let play_focus = focus.play.clone();
         let title = card.title.clone();
@@ -633,6 +623,7 @@ impl MainView {
         let cover_container = crate::playback_test::track_cover(cover_container, &card.target);
         let element = div()
             .id(id)
+            .group(CardOverlay::GROUP)
             .relative()
             .child(ui::wallpaper::card_background(palette))
             .w_full()
@@ -640,7 +631,6 @@ impl MainView {
             .child(
                 cover_container
                     .id("card-cover")
-                    .group(FEED_COVER)
                     .relative()
                     .on_mouse_move(cx.listener(move |view, _, window, cx| {
                         view.hover_feed_cover(&hover_card, true, width, window, cx);
@@ -661,13 +651,7 @@ impl MainView {
                             .on_click(move |event, window, cx| open_cover(event, window, cx))
                             .child(cover),
                     )
-                    .children(later.map(|button| {
-                        watch_later_overlay(
-                            button,
-                            keyboard_focus || window.last_input_was_touch(),
-                            scale,
-                        )
-                    })),
+                    .children(later),
             )
             .child(
                 layout
@@ -687,16 +671,12 @@ impl MainView {
                     .children(date.map(|date| div().flex_none().child(date)))
                     .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
                     .children(card.danmaku.map(|count| layout.metric(IconName::Captions, count)))
-                    .child(layout.more_button("feed-card-more").dropdown_menu_with_anchor(
-                        Anchor::TopCenter,
-                        self.card_menu_items(feed, shared.clone(), true, cx),
-                    )),
+                    .child(menu.trigger(layout.more_button("feed-card-more"))),
             );
         let element =
             element.when(selected, |element| element.child(super::super::selection_outline(palette)));
-        let menu = self.card_menu_items(feed, shared, video.is_none(), cx);
         let element = keyboard.borrow().track_hover(element, card.target.clone());
-        VideoCardMenu::bind_with_menu(element, video, menu)
+        menu.bind(element)
     }
 
     fn feed_video_menu(
@@ -706,46 +686,26 @@ impl MainView {
         id: &VideoId,
         cx: &Context<Self>,
     ) -> (VideoCardMenu, LaterAction) {
-        let added = self.home_feeds.actions.later.added(id);
-        let accounts = super::AccountRevision::read(cx);
         let play = id.clone();
-        let id = id.clone();
-        let aid = card.aid;
-        let later = LaterAction {
-            added,
-            pending: self.home_feeds.actions.later.pending(&id),
-            click: Rc::new(cx.listener(move |view, _, window, cx| {
-                if view.card_accounts_current(accounts, window, cx) {
-                    view.set_feed_watch_later(id.clone(), aid, !added, window, cx);
-                }
-            })),
-        };
-        let menu_action = later.clone();
-        let menu = VideoCardMenu::new(
+        VideoCardMenu::new(
             VideoLink { id: play.clone(), part: None, start: None },
             &card.title,
             card.cover.as_deref(),
             VideoCreator::known(card.owner_id, &card.owner),
         )
         .metrics(card.duration.map(Duration::from_secs), card.views, card.danmaku)
-        .watch_later_item(added, move || menu_action.item())
         .on_play(cx.listener(move |view, _, window, cx| {
             view.open_feed_video(feed, &play, true, window, cx);
-        }));
-        (menu, later)
+        }))
+        .with_watch_later(card.aid, cx)
     }
 
     fn card_menu_items(
         &self,
         feed: Feed,
         card: Rc<Card>,
-        standalone: bool,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let quick_look = match &card.target {
-            CardTarget::Video(id) if standalone => Some(self.feed_video_menu(feed, &card, id, cx)),
-            _ => None,
-        };
         let view = cx.weak_entity();
         let accounts = super::AccountRevision::read(cx);
         move |mut menu, window, cx| {
@@ -770,25 +730,8 @@ impl MainView {
             if let Some(reason) = &card.reason {
                 menu = menu.label(reason.clone()).separator();
             }
-            if let Some((video, _)) = &quick_look {
-                menu = video.quick_look_item(menu, cx);
-            }
-            if standalone {
-                let link = match &card.target {
-                    CardTarget::Video(id) => VideoLink { id: id.clone(), part: None, start: None }
-                        .to_url()
-                        .to_string(),
-                    CardTarget::Season(url) | CardTarget::Dynamic(url) => url.to_string(),
-                };
-                menu = menu.item(ui::feedback::copy_text_item("复制链接", link));
-            }
-            if let CardTarget::Video(_) = &card.target {
-                if let Some(bvid) = card.bvid() {
-                    menu = menu.item(ui::feedback::copy_text_item("复制 BV 号", bvid.to_string()));
-                }
-                if let Some((_, later)) = &quick_look {
-                    menu = menu.item(later.item());
-                }
+            if let CardTarget::Season(url) | CardTarget::Dynamic(url) = &card.target {
+                menu = menu.item(ui::feedback::copy_text_item("复制链接", url.to_string()));
             }
             if let Feed::Recommended(source) = feed {
                 if source == Source::App {
@@ -836,11 +779,13 @@ impl MainView {
                 }
             }
             if let Some(uid) = card.owner_id {
-                menu = menu
-                    .separator()
-                    .item(action("打开 UP 主主页", MenuAction::Creator(uid)))
-                    .item(action("本地屏蔽 UP 主", MenuAction::Hide(uid, card.owner.clone())))
-                    .item(action("拉黑 UP 主", MenuAction::Block(uid, card.owner.clone())));
+                if !matches!(card.target, CardTarget::Video(_)) {
+                    menu = menu
+                        .separator()
+                        .item(action("打开 UP 主主页", MenuAction::Creator(uid)))
+                        .item(action("本地屏蔽 UP 主", MenuAction::Hide(uid, card.owner.clone())));
+                }
+                menu = menu.item(action("拉黑 UP 主", MenuAction::Block(uid, card.owner.clone())));
             }
             menu
         }
@@ -875,126 +820,4 @@ impl MenuAction {
             Self::Block(uid, name) => view.confirm_creator_block(uid, &name, window, cx),
         }
     }
-}
-
-type LaterClick = dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App);
-
-#[derive(Clone)]
-struct LaterAction {
-    added: bool,
-    pending: bool,
-    click: Rc<LaterClick>,
-}
-
-impl LaterAction {
-    fn label(&self) -> &'static str {
-        if self.added {
-            "移出稍后再看"
-        } else {
-            "加入稍后再看"
-        }
-    }
-
-    fn button(self, scale: f32) -> Button {
-        let icon = if self.added {
-            IconName::Check
-        } else {
-            IconName::Clock
-        };
-        ui::toolbar::icon_button("watch-later", icon, self.label(), 28. * scale)
-            .disabled(self.pending)
-            .on_click(move |event, window, cx| (self.click)(event, window, cx))
-    }
-
-    fn item(&self) -> PopupMenuItem {
-        let click = self.click.clone();
-        PopupMenuItem::new(self.label())
-            .disabled(self.pending)
-            .on_click(move |event, window, cx| click(event, window, cx))
-    }
-}
-
-const FEED_COVER: &str = "feed-cover";
-
-fn watch_later_overlay(button: Button, keyboard_focus: bool, scale: f32) -> Div {
-    div()
-        .absolute()
-        .top(px(6. * scale))
-        .right(px(6. * scale))
-        .when(!keyboard_focus, |overlay| {
-            overlay.opacity(0.).group_hover(FEED_COVER, |style| style.opacity(1.))
-        })
-        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(button)
-}
-
-#[test]
-fn watch_later_is_visible_without_preview_and_does_not_open_cover() {
-    use gpui_kit::{Render, TestAppContext, TestDispatcher, point};
-
-    #[derive(Default)]
-    struct CardView {
-        later: usize,
-        pending: bool,
-        opened: usize,
-    }
-
-    impl Render for CardView {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .relative()
-                .group(FEED_COVER)
-                .size(px(100.))
-                .child(
-                    Button::new("play-card")
-                        .size_full()
-                        .on_click(cx.listener(|view, _, _, _| view.opened += 1)),
-                )
-                .child(
-                    watch_later_overlay(
-                        LaterAction {
-                            added: false,
-                            pending: self.pending,
-                            click: Rc::new(cx.listener(|view, _, _, cx| {
-                                view.later += 1;
-                                view.pending = true;
-                                cx.notify();
-                            })),
-                        }
-                        .button(1.),
-                        false,
-                        1.,
-                    )
-                    .bg(rgb(0x123456)),
-                )
-        }
-    }
-
-    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-    app.update(gpui_kit::init);
-    let (view, cx) = app.add_window_view(|_, _| CardView::default());
-    cx.run_until_parked();
-    cx.deactivate_window();
-    let visible = |cx: &mut gpui_kit::VisualTestContext| {
-        cx.update(|window, app| {
-            window.draw(app).clear(app);
-            window
-                .painted_quads()
-                .iter()
-                .any(|quad| quad.background == rgb(0x123456).into())
-        })
-    };
-    cx.simulate_mouse_move(point(px(-10.), px(-10.)), None, Default::default());
-    assert!(!visible(cx));
-    cx.simulate_mouse_move(point(px(80.), px(20.)), None, Default::default());
-    assert!(visible(cx));
-    cx.simulate_mouse_move(point(px(110.), px(20.)), None, Default::default());
-    assert!(!visible(cx));
-    cx.update(|window, _| window.activate_window());
-    cx.simulate_click(point(px(80.), px(20.)), Default::default());
-    cx.run_until_parked();
-    cx.simulate_click(point(px(80.), px(20.)), Default::default());
-    view.update(cx, |view, _| assert_eq!((view.later, view.opened), (1, 0)));
-    cx.simulate_click(point(px(30.), px(20.)), Default::default());
-    view.update(cx, |view, _| assert_eq!((view.later, view.opened), (1, 1)));
 }

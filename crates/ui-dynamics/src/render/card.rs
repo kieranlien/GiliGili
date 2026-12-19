@@ -6,14 +6,14 @@ use app_core::{
     links::{LinkTarget, SpaceLink},
 };
 use gpui_kit::{
-    Anchor, App, ClickEvent, Context, Window, Div, FontWeight, ObjectFit, Stateful,
+    App, ClickEvent, Context, Window, Div, FontWeight, ObjectFit, Stateful,
     accesskit::Role,
     assets::IconName,
     base::TextSelection,
     component::{
         Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        menu::{PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use ui_core::actions::OpenSpace;
 use ui_kit::{
-    gallery::{pictures, VideoCardMenu, VideoCreator},
+    gallery::{pictures, CardMenu, CardOverlay, VideoCardMenu, VideoCreator},
     ui,
 };
 
@@ -45,13 +45,19 @@ impl DynamicsView {
     ) -> Stateful<Div> {
         let id = post.id;
         let width = self.post_body_width(detail);
+        let snapshot = post.handle();
+        let view = cx.weak_entity();
+        let menu = CardMenu::new(None, move |menu, _, cx| {
+            let Some(view) = view.upgrade() else { return menu };
+            view.update(cx, |view, cx| view.post_menu(menu, &snapshot, cx))
+        });
         let mut body = div()
             .flex()
             .flex_col()
             .min_w_0()
             .gap_2()
             .when(!detail, |body| body.pl(ui::rem(AVATAR_SIZE + AUTHOR_GAP)))
-            .child(self.post_content(post.content(), detail, width, cx));
+            .child(menu.clone().bind(self.post_content(post.content(), detail, width, cx)));
         if let Some(original) = post.quoted_content() {
             body = body.child(self.quoted_card(original, detail, width, cx));
         }
@@ -73,7 +79,11 @@ impl DynamicsView {
         } else if let Some(reason) = &post.folded {
             body = body.child(self.muted(reason.clone()));
         }
-        body = body.child(self.post_actions(post, detail, cx));
+        body = body.child(
+            self.post_actions(post, detail, cx)
+                .when(detail, |row| row.child(div().flex_1()))
+                .child(menu.more()),
+        );
         if !detail && let Some(comments) = self.comments.as_ref().filter(|comments| comments.post == id)
         {
             body = body.child(
@@ -90,7 +100,6 @@ impl DynamicsView {
         }
         self.section()
             .id(format!("dynamic-{}", id.0))
-            .group("dynamic-post")
             .child(self.author_row(post, detail, cx))
             .child(body)
     }
@@ -209,8 +218,6 @@ impl DynamicsView {
     fn author_row(&self, post: &PostSnapshot, detail: bool, cx: &Context<Self>) -> Div {
         let id = post.id;
         let author = post.author.as_ref();
-        let snapshot = post.handle();
-        let view = cx.weak_entity();
         flow()
             .child(
                 div()
@@ -252,19 +259,6 @@ impl DynamicsView {
                     }))
                 },
             ))
-            .child(
-                div()
-                    .id("dynamic-secondary-actions")
-                    .opacity(0.38)
-                    .group_hover("dynamic-post", |bar| bar.opacity(1.))
-                    .child(
-                        ui::page::icon_button("dynamic-more", IconName::Ellipsis, "更多")
-                            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, cx| {
-                                let Some(view) = view.upgrade() else { return menu };
-                                view.update(cx, |view, cx| view.post_menu(menu, &snapshot, cx))
-                            }),
-                    ),
-            )
     }
 
     pub(super) fn post_content(
@@ -453,6 +447,13 @@ impl DynamicsView {
                 .and_then(|target| {
                     VideoCardMenu::from_link(&target, &media.label, media.cover.as_deref(), creator)
                 });
+            let (video, later) = match video {
+                Some(video) if matches!(media.kind, MediaKind::Video { .. }) => {
+                    let (video, later) = video.with_watch_later(None, cx);
+                    (Some(video), Some(later.overlay(self.scale)))
+                }
+                video => (video, None),
+            };
             let (duration, details) = match &media.kind {
                 MediaKind::Video { duration, views, danmaku } => {
                     let details = [
@@ -475,6 +476,7 @@ impl DynamicsView {
             let palette = self.palette;
             let card = div()
                 .id(format!("dynamic-media-{}", id.0))
+                .when(later.is_some(), |card| card.group(CardOverlay::GROUP))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -494,9 +496,17 @@ impl DynamicsView {
                             cx.emit(DynamicsEvent::Link(target.clone()));
                         }))
                 })
-                .children(media.cover.as_ref().map(|cover| {
-                    ui::page::attachment_cover(cover, duration.map(ui::page::AttachmentBadge::Duration))
-                }))
+                .map(|card| match &media.cover {
+                    Some(cover) => card.child(
+                        ui::page::attachment_cover(
+                            cover,
+                            duration.map(ui::page::AttachmentBadge::Duration),
+                        )
+                        .children(later),
+                    ),
+                    None => card
+                        .when_some(later, |card, button| card.relative().pr(ui::rem(48.)).child(button)),
+                })
                 .child(
                     div()
                         .flex()
@@ -531,7 +541,14 @@ impl DynamicsView {
                             )
                         }),
                 );
-            content = content.child(VideoCardMenu::bind(card, video));
+            content = content.child(match video {
+                Some(video) => {
+                    video
+                        .menu()
+                        .attach(card.pr(ui::rem(if media.cover.is_some() { 26. } else { 48. })))
+                }
+                None => card.into_any_element(),
+            });
         }
         if let Some(vote) = post.vote {
             content = content.child(

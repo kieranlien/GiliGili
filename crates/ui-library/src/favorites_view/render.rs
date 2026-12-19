@@ -30,7 +30,7 @@ use super::{
 use ui_core::snapshot::Read;
 use ui_core::services::CurrentSettings;
 use ui_kit::{
-    gallery::{VideoCardMenu, VideoCreator},
+    gallery::{CardMenu, CardRemoval, VideoCardMenu, VideoCreator},
     ui::{
         self, AuthGateEmptyState,
         browse::CONTROL_HEIGHT,
@@ -260,9 +260,9 @@ impl FavoritesView {
                     .small()
                     .label("删除所选笔记")
                     .disabled(self.busy())
-                    .on_click(cx.listener(|view, _, _, cx| {
+                    .on_click(cx.listener(|view, _, window, cx| {
                         let ids = view.selected_notes.iter().copied().collect();
-                        view.confirm_note_deletion(view.notes, ids, cx);
+                        view.confirm_note_deletion(view.notes, ids, window, cx);
                     })),
             )
             .child(
@@ -297,18 +297,15 @@ impl FavoritesView {
             .into_any_element()
     }
 
-    fn card_link(
+    fn video_menu(
         &self,
-        element: Stateful<Div>,
         title: &str,
         cover: Option<&str>,
-        event: Option<FavoritesEvent>,
+        event: &Option<FavoritesEvent>,
         creator: Option<VideoCreator>,
         cx: &Context<Self>,
-    ) -> AnyElement {
-        let accent = self.palette.accent;
-        let hover = self.palette.hover_fill();
-        let video = match &event {
+    ) -> Option<VideoCardMenu> {
+        match event {
             Some(FavoritesEvent::Video { link, card, .. }) => {
                 let link = link.clone();
                 let card = card.clone();
@@ -326,8 +323,19 @@ impl FavoritesView {
                 VideoCardMenu::from_link(target, title, cover, creator)
             }
             _ => None,
-        };
-        let element = element.when_some(event, |item, event| {
+        }
+    }
+
+    fn card_link(
+        &self,
+        element: Stateful<Div>,
+        title: &str,
+        event: Option<FavoritesEvent>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let accent = self.palette.accent;
+        let hover = self.palette.hover_fill();
+        element.when_some(event, |item, event| {
             item.role(Role::Link)
                 .aria_label(title.to_owned())
                 .focusable()
@@ -336,8 +344,7 @@ impl FavoritesView {
                 .hover(move |item| item.text_color(rgb(accent)))
                 .focus_visible(move |item| item.bg(hover).text_color(rgb(accent)))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
-        });
-        VideoCardMenu::bind(element, video)
+        })
     }
 
     fn card_text(&self, title: &str, subtitle: &str) -> Div {
@@ -372,27 +379,75 @@ impl FavoritesView {
     }
 
     fn category_entry(&self, index: usize, item: &FavoriteEntry, cx: &Context<Self>) -> Stateful<Div> {
+        let selecting = !self.selected_notes.is_empty();
+        let event = item.link.clone().filter(|_| !selecting).map(FavoritesEvent::Open);
+        let video = self.video_menu(&item.title, item.cover.as_deref(), &event, None, cx);
+        let busy = self.busy() || self.panel.is_some();
+        let remove = item.action.filter(|_| !selecting).map(|action| {
+            let label = match action {
+                FavoriteEntryTarget::Note { .. } => "删除笔记",
+                FavoriteEntryTarget::Pgc { .. } => "取消追更",
+                _ => "取消收藏",
+            };
+            CardRemoval::new(
+                label,
+                busy,
+                cx.listener(move |view, _, window, cx| match action {
+                    FavoriteEntryTarget::Note { kind, id } => {
+                        view.confirm_note_deletion(kind, vec![id], window, cx)
+                    }
+                    FavoriteEntryTarget::Pgc { season, status } => {
+                        view.confirm_removal(
+                            window,
+                            cx,
+                            "取消追更？",
+                            None,
+                            label,
+                            move |view, window, cx| {
+                                view.set_pgc_follow(
+                                    season,
+                                    status,
+                                    FollowStatus::Unfollowed,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        );
+                    }
+                    _ => view.confirm_removal(
+                        window,
+                        cx,
+                        "取消收藏这项内容？",
+                        None,
+                        label,
+                        move |view, window, cx| {
+                            view.change(window, cx, "已取消收藏".into(), move |api, account| {
+                                api.favorite_categories().remove_favorite_entry(account, action)
+                            });
+                        },
+                    ),
+                }),
+            )
+        });
+        let menu = if selecting {
+            None
+        } else {
+            CardMenu::managed(video, item.link.as_ref(), remove.clone())
+        };
         let row = VideoRow::new(
             ("favorite-entry-row", index),
             MediaLayout::List,
             self.media_row(cx),
             self.palette,
-        );
+        )
+        .menu(menu);
         let content = row.content(
             &item.title,
             &item.subtitle,
             item.cover.as_ref().map(|cover| ui::video_cover(Some(cover))),
         );
-        let card = self.card_link(
-            content,
-            &item.title,
-            item.cover.as_deref(),
-            item.link.clone().map(FavoritesEvent::Open),
-            None,
-            cx,
-        );
-        if let Some(FavoriteEntryTarget::Note { kind, id }) = item.action {
-            let busy = self.busy() || self.panel.is_some();
+        let card = self.card_link(content, &item.title, event, cx);
+        if let Some(FavoriteEntryTarget::Note { id, .. }) = item.action {
             let checked = self.selected_notes.contains(&id);
             let checkbox = Checkbox::new("select-favorite-note")
                 .accessibility_label(format!("选择 {}", item.title))
@@ -401,20 +456,12 @@ impl FavoritesView {
                 .on_click(cx.listener(move |view, _: &bool, _, cx| view.toggle_note(id, cx)));
             return row
                 .selection(Some(RowSelection::checkbox_only(checkbox, checked)))
-                .actions(Some(
-                    RowActions::default().child(
-                        icon_button("remove-favorite-note", IconName::Trash, "删除笔记")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.confirm_note_deletion(kind, vec![id], cx)
-                            })),
-                    ),
-                ))
+                .actions(remove.map(|remove| RowActions::default().child(remove.button())))
                 .render(card);
         }
-        let actions = item.action.map(|action| {
+        let actions = remove.map(|remove| {
             let actions = RowActions::default();
-            let actions = if let FavoriteEntryTarget::Pgc { season, status } = action {
+            let actions = if let Some(FavoriteEntryTarget::Pgc { season, status }) = item.action {
                 let view = cx.entity().downgrade();
                 actions.child(
                     Button::new(("favorite-follow-status", index))
@@ -443,26 +490,7 @@ impl FavoritesView {
             } else {
                 actions
             };
-            actions.child(
-                icon_button(
-                    "remove-favorite-entry",
-                    IconName::Trash,
-                    match action {
-                        FavoriteEntryTarget::Pgc { .. } => "取消追更",
-                        _ => "取消收藏",
-                    },
-                )
-                .disabled(self.busy())
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    if let FavoriteEntryTarget::Pgc { season, status } = action {
-                        view.set_pgc_follow(season, status, FollowStatus::Unfollowed, window, cx);
-                    } else {
-                        view.change(window, cx, "已取消收藏".into(), move |api, account| {
-                            api.favorite_categories().remove_favorite_entry(account, action)
-                        });
-                    }
-                })),
-            )
+            actions.child(remove.button())
         });
         row.actions(actions).render(card)
     }
@@ -664,13 +692,6 @@ impl FavoritesView {
                     .label("保存视频顺序")
                     .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| view.save_resource_order(window, cx))),
-            ),
-            Panel::Confirm(confirm) => bar().child(self.caption(confirm.title())).child(
-                Button::new("confirm-favorite-change")
-                    .primary()
-                    .label("确认")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, window, cx| view.confirm(window, cx))),
             ),
             Panel::Share { folder, text } => {
                 let folder = *folder;

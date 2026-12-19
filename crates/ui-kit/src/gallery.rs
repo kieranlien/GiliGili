@@ -10,7 +10,10 @@ use gpui_kit::{Context, FocusHandle, Window, prelude::*};
 pub use cover::{CoverActivation, CoverPress, VideoCover};
 use export::{Save, SaveStatus};
 pub use lightbox::{Lightbox, OpenLightbox};
-pub use video_card::{VideoCardAction, VideoCardMenu, VideoCardWrite, VideoCreator, WriteResult};
+pub use video_card::{
+    CardMenu, CardOverlay, CardRemoval, LaterAction, VideoCardAction, VideoCardMenu, VideoCardWrite,
+    VideoCreator, WriteResult,
+};
 pub use video_tile::VideoTile;
 
 gpui_kit::actions!(gallery, [CloseGallery]);

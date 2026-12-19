@@ -1,19 +1,15 @@
 use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
-    favorites::Folder,
-    video::VideoTarget,
 };
-use gpui_kit::{
-    App, Context, WeakEntity, Window,
-    component::{Disableable, WindowExt, button::Button},
-    div,
-    prelude::*,
+use gpui_kit::{App, Context, WeakEntity, Window, component::WindowExt};
+use ui_core::{
+    accounts::{AccountChanges, VideoIdentity},
+    feed::WatchLater,
 };
-use ui_core::accounts::{AccountChanges, VideoIdentity};
 use ui_kit::{
     gallery::{VideoCardAction, VideoCardWrite, VideoCreator, WriteResult},
-    ui::{self, feedback::Feedback},
+    ui::feedback::Feedback,
 };
 
 use crate::{MainView, VideoOpen, account_view::offer_login, navigation::Route};
@@ -38,6 +34,7 @@ impl MainView {
                     cx,
                 );
             }
+            VideoCardAction::Login => crate::account_view::open_guest_login(Purpose::Main, window, cx),
             VideoCardAction::Write(action, revision, feedback) => {
                 if video_card_account_current(*revision, window, cx) {
                     self.run_video_card_write(action.clone(), feedback.clone(), window, cx);
@@ -96,34 +93,42 @@ impl MainView {
                 return;
             }
         };
-        let preferred_folder = self
-            .settings
-            .video
-            .quick_favorite
-            .then(|| self.settings.video.default_folders.get(&identity.mid()).copied())
-            .flatten();
         let api = crate::application(cx);
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let target = LoginTarget::for_account(Purpose::Main, Some(identity.mid()));
+        if let VideoCardWrite::WatchLater { id, .. } = &action
+            && !WatchLater::begin(id, cx)
+        {
+            return;
+        }
         let retry = action.clone();
         cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { action.submit(&api, &identity, preferred_folder) })
+                .spawn(async move { action.submit(&api, &identity) })
                 .await;
-            let _ = view.update_in(cx, |view, window, cx| {
+            if let VideoCardWrite::WatchLater { id, add, .. } = &retry {
+                gpui_kit::AsyncApp::update(cx, |cx| {
+                    WatchLater::finish(id, revision, *add, result.is_ok(), cx)
+                });
+            }
+            let _ = view.update_in(cx, |_, window, cx| {
                 if !video_card_account_current(revision, window, cx) {
                     return;
                 }
                 match result {
-                    Ok(WriteResult::WatchLater) => window.push_notification("已加入稍后再看", cx),
+                    Ok(WriteResult::WatchLater(add)) => window.push_notification(
+                        if add {
+                            "已加入稍后再看"
+                        } else {
+                            "已移出稍后再看"
+                        },
+                        cx,
+                    ),
                     Ok(WriteResult::Favorited) => {
                         if let Some(feedback) = feedback {
                             let _ = feedback.update(cx, |state, cx| state.show(cx));
                         }
-                    }
-                    Ok(WriteResult::ChooseFolder(target, folders)) => {
-                        view.choose_video_card_folder(target, folders, revision, feedback, window, cx);
                     }
                     Err(error) if error.needs_sign_in() => {
                         offer_login(target, window, cx, move |view, window, cx| {
@@ -135,64 +140,6 @@ impl MainView {
             });
         })
         .detach();
-    }
-
-    fn choose_video_card_folder(
-        &mut self,
-        target: VideoTarget,
-        folders: Vec<Folder>,
-        revision: u64,
-        feedback: Option<WeakEntity<Feedback>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if folders.is_empty() {
-            window.push_notification("当前账号没有收藏夹", cx);
-            return;
-        }
-        let view = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, _| {
-            ui::dialog(dialog, window, ui::DialogSize::Large)
-                .title("选择收藏夹")
-                .child(
-                    div()
-                        .id("video-card-favorite-folders")
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .max_h(window.viewport_size().height / 2.)
-                        .overflow_y_scroll()
-                        .children(folders.iter().map(|folder| {
-                            let id = folder.id;
-                            let view = view.clone();
-                            let target = target.clone();
-                            let feedback = feedback.clone();
-                            let label = if folder.contains_video {
-                                format!("{} · 已收藏", folder.title)
-                            } else if folder.is_full() {
-                                format!("{} · 已满", folder.title)
-                            } else {
-                                folder.title.clone()
-                            };
-                            Button::new(format!("video-card-favorite-{id}"))
-                                .label(label)
-                                .disabled(folder.contains_video || folder.is_full())
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let _ = view.update(cx, |view, cx| {
-                                        if video_card_account_current(revision, window, cx) {
-                                            view.run_video_card_write(
-                                                VideoCardWrite::AddToFolder(target.clone(), id),
-                                                feedback.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                })
-                        })),
-                )
-        });
     }
 
     fn block_video_creator(

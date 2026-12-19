@@ -1,12 +1,11 @@
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FontWeight, IntoElement, SharedString, Window,
+    AnyElement, Context, Div, Entity, FontWeight, IntoElement, SharedString, Window,
     assets::IconName,
     base::Button as BaseButton,
     component::{
         Sizable, Size,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
-        menu::DropdownMenu,
     },
     div,
     prelude::*,
@@ -21,7 +20,7 @@ use app_core::{
 use ui_core::content_links::NativePageLink;
 
 use ui_kit::{
-    gallery::{VideoCardMenu, VideoCreator, VideoTile},
+    gallery::{CardMenu, CardOverlay, VideoCardMenu, VideoCreator, VideoTile},
     ui::{
         self,
         browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar, sub_tab_row},
@@ -31,11 +30,8 @@ use ui_kit::{
 use chrono::Local;
 
 use super::{
-    BrowseHints, Results, ResultsState, SearchAccount, SearchView,
-    cards::{ResultCard, card_action},
-    filters::SearchFilters,
-    hints::BrowseHint,
-    numeric_uid,
+    BrowseHints, Results, ResultsState, SearchAccount, SearchView, cards::ResultCard,
+    filters::SearchFilters, hints::BrowseHint, numeric_uid,
 };
 
 const EMPTY_RESULTS_HEIGHT: f32 = 192.;
@@ -486,13 +482,18 @@ impl SearchView {
         let title = tile
             .title_container(tile.title_line * 2., palette)
             .child(self.highlighted_title(&item.title, keyword));
-        let dropdown = menu.clone();
+        let later = menu
+            .as_ref()
+            .map(|video| video.later(cx).overlay(tile.scale).selected(selected));
+        let menu = menu.map(VideoCardMenu::menu);
         let card = div()
             .id(("search-video", index))
+            .group(CardOverlay::GROUP)
             .relative()
             .w_full()
             .min_w_0()
             .child(cover)
+            .children(later)
             .child(title)
             .child(
                 tile.metadata(palette)
@@ -515,21 +516,20 @@ impl SearchView {
                         };
                         div().flex_none().child(label)
                     }))
-                    .children(dropdown.map(|menu| {
-                        card_action(
-                            "search-video-menu-trigger",
-                            tile.more_button("search-video-more")
-                                .dropdown_menu_with_anchor(Anchor::TopCenter, move |popup, _, cx| {
-                                    menu.items(popup, cx)
-                                }),
-                        )
-                    })),
+                    .children(
+                        menu.as_ref()
+                            .map(|menu| menu.trigger(tile.more_button("search-video-more"))),
+                    ),
             )
             .when(selected, |card| card.child(selection_outline(palette)));
         let card = card.when_some(self.results.as_ref(), |card, results| {
             results.ready.keyboard.borrow().track_hover(card, index)
         });
-        VideoCardMenu::bind(self.open_card(card, result, cx), menu)
+        let card = self.open_card(card, result, cx);
+        match menu {
+            Some(menu) => menu.bind(card),
+            None => card.into_any_element(),
+        }
     }
 
     pub(super) fn result_row(
@@ -592,7 +592,14 @@ impl SearchView {
             .id(("search-result", index))
             .when(!subtitle.is_empty(), |row| row.aria_description(subtitle.to_owned()))
             .when(focus.is_some(), |row| row.hover(move |row| row.border_color(rgb(accent))));
-        self.open_card(card, result, cx).into_any_element()
+        let menu = focus
+            .as_ref()
+            .and_then(|_| CardMenu::managed(None, Some(&item.target), None));
+        let card = self.open_card(card, result, cx);
+        match menu {
+            Some(menu) => menu.attach(card.pr(ui::rem(26.))),
+            None => card.into_any_element(),
+        }
     }
 
     fn panel(&self) -> Div {

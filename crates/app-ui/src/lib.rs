@@ -538,6 +538,8 @@ impl MainView {
             _shutdown_events: shutdown_events,
             _quit: quit,
         };
+        cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
+            .detach();
         cx.observe_global::<ReclaimCaches>(|view, cx| view.history.discard_recent(cx))
             .detach();
         cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)

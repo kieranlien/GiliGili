@@ -18,4 +18,5 @@ ui-core.workspace = true
 ui-kit.workspace = true
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 ui-core = { workspace = true, features = ["test-support"] }
