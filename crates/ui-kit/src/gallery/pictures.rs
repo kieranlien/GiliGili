@@ -14,6 +14,7 @@ use crate::{
     ui::{
         BASE_REM_SIZE, Palette, cover_size,
         image_cache::{ImageCache, ImageKey, PageImage},
+        page::RowActions,
         rem,
     },
 };
@@ -38,14 +39,9 @@ pub fn actions(
     index: usize,
     width: f32,
     height: f32,
+    palette: Palette,
 ) -> Option<gpui_kit::Div> {
-    use gpui_kit::{
-        assets::IconName,
-        component::{
-            Icon, Sizable,
-            button::{Button, ButtonVariants},
-        },
-    };
+    use gpui_kit::assets::IconName;
     const GROUP: &str = "picture-actions";
     if width < 82. || height < 56. {
         return None;
@@ -54,25 +50,14 @@ pub fn actions(
     let compact = width < 120. || height < 88.;
     let edge = if compact { 22. } else { 28. };
     let inset = px(if compact { 4. } else { 8. });
-    let button = |id: &'static str, icon, label: &'static str| {
-        Button::new(id)
-            .ghost()
-            .small()
-            .size(px(edge))
-            .px_0()
-            .rounded_md()
-            .bg(rgba(0x101318b8))
-            .text_color(rgb(0xffffff))
-            .icon(Icon::new(icon).size(px(if compact { 14. } else { 16. })))
-            .tooltip(label)
-            .accessibility_label(label)
-    };
+    let button = |id: &'static str, icon, label| RowActions::icon_button(id, icon, label).size(px(edge));
     let open = OpenLightbox { pictures, index };
     let fullscreen = open.clone();
     Some(
         div().absolute().inset_0().group(GROUP).child(
             div().absolute().top(inset).right(inset).child(
-                crate::ui::page::RowActions::in_group(GROUP)
+                RowActions::in_group(GROUP)
+                    .on_card(palette)
                     .child(button("picture-download", IconName::Download, "下载原图").on_click(
                         move |_, window, cx| {
                             cx.stop_propagation();
@@ -364,6 +349,7 @@ impl RenderOnce for Thumbnail {
                 self.index,
                 rem(width).to_pixels(rem_size).into(),
                 rem(height).to_pixels(rem_size).into(),
+                Palette::current(window, cx),
             ))
             .on_click(move |_, window, cx| {
                 open(self.pictures.clone(), self.index, window, cx);
@@ -379,6 +365,64 @@ mod tests {
         Delay, DynamicImage, Frame, GenericImageView, ImageEncoder as _, Rgba, RgbaImage,
         codecs::{gif::GifEncoder, jpeg::JpegEncoder},
     };
+
+    #[test]
+    fn picture_actions_share_one_hover_surface_and_keep_clicks_off_the_image() {
+        use gpui_kit::{MouseButton, point};
+
+        struct View {
+            presses: usize,
+            opens: usize,
+        }
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let photos = Arc::from([Picture {
+                    url: "https://i0.hdslb.com/test.jpg".into(),
+                    width: 320,
+                    height: 240,
+                    motion: None,
+                }]);
+                div()
+                    .id("image")
+                    .relative()
+                    .size(px(96.))
+                    .children(actions(photos, 0, 96., 96., Palette::LIGHT))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.presses += 1))
+                    .on_click(cx.listener(|view, _, _, _| view.opens += 1))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|window, _| {
+            window.set_rem_size(BASE_REM_SIZE);
+            View { presses: 0, opens: 0 }
+        });
+        cx.run_until_parked();
+        let visible = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let bar = Bounds::new(point(px(19.), px(4.)), gpui_kit::size(px(73.), px(22.)))
+                    .scale(window.scale_factor());
+                window.painted_quads().iter().any(|quad| {
+                    quad.bounds == bar && quad.background == Palette::LIGHT.card_action_fill().into()
+                })
+            })
+        };
+        let image = point(px(45.), px(55.));
+        let gap = point(px(43.), px(15.));
+        cx.simulate_mouse_move(image, None, Default::default());
+        assert!(visible(cx));
+        cx.simulate_mouse_move(gap, None, Default::default());
+        assert!(visible(cx));
+        cx.simulate_click(gap, Default::default());
+        view.update(cx, |view, _| assert_eq!((view.presses, view.opens), (0, 0)));
+        cx.simulate_click(image, Default::default());
+        view.update(cx, |view, _| assert_eq!((view.presses, view.opens), (1, 1)));
+        cx.simulate_mouse_move(point(px(110.), px(55.)), None, Default::default());
+        assert!(!visible(cx));
+    }
 
     fn gif() -> Vec<u8> {
         let mut bytes = Vec::new();

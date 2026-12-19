@@ -556,6 +556,10 @@ impl Palette {
         rgb(self.surface).opacity(self.interface_alpha())
     }
 
+    pub fn card_action_fill(self) -> Rgba {
+        rgb(self.popover).opacity(0.65)
+    }
+
     pub fn selection_fill(self) -> Rgba {
         if self.follows_wallpaper() {
             rgb(self.selection).opacity(self.interface_alpha())

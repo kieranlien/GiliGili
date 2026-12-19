@@ -748,7 +748,7 @@ impl ArticleView {
             .mx_auto()
             .overflow_hidden()
             .child(ui::display_cover(Some(&image.still), ObjectFit::Contain, px(8.)))
-            .children(pictures::actions(photos.clone(), index, width, height))
+            .children(pictures::actions(photos.clone(), index, width, height, self.palette))
             .on_click(move |_, window, cx| pictures::open(photos.clone(), index, window, cx))
             .into_any_element()
     }

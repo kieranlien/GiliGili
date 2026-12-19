@@ -831,6 +831,28 @@ pub struct RowActions {
 }
 
 impl RowActions {
+    pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
+        icon_button(id, icon, label).size(CONTROL_HEIGHT)
+    }
+
+    pub(crate) fn on_card(mut self, palette: Palette) -> Self {
+        self.surface = Some(palette.card_action_fill());
+        self
+    }
+
+    pub fn attach(self, card: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+        card.group(self.group).relative().child(self.on_card(palette).overlay())
+    }
+
+    fn overlay(self) -> Div {
+        div()
+            .absolute()
+            .block_mouse_except_scroll()
+            .top_2()
+            .right_2()
+            .child(self)
+    }
+
     pub fn fade_on_hover(mut self, hovered: bool) -> Self {
         self.hovered = Some(hovered);
         self
@@ -870,7 +892,13 @@ impl RenderOnce for RowActions {
             .flex_none()
             .items_center()
             .gap_1()
-            .when_some(self.surface, |actions, surface| actions.rounded_md().bg(surface))
+            .when_some(self.surface, |actions, surface| {
+                actions
+                    .rounded_md()
+                    .bg(surface)
+                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+            })
             .map(|actions| {
                 if let Some(hovered) = self.hovered {
                     use gpui_kit::base::motion::{Presence, Transition};
@@ -888,6 +916,7 @@ impl RenderOnce for RowActions {
                     actions
                         .opacity(if focused { 1. } else { 0. })
                         .group_hover(self.group, |actions| actions.opacity(1.))
+                        .hover(|actions| actions.opacity(1.))
                 }
             })
             .children(self.children)
@@ -937,7 +966,7 @@ pub fn history_thumbnail(
     };
     thumbnail_surface(image, duration, progress, palette)
         .when(progress == Some(Progress::Completed), |cover| {
-            cover.child(div().absolute().top_1().right_1().child(badge("已看完".into())))
+            cover.child(div().absolute().top_1().left_1().child(badge("已看完".into())))
         })
         .child(
             div()

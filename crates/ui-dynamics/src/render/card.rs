@@ -375,72 +375,70 @@ impl DynamicsView {
             let landscape_max_height = LANDSCAPE_PHOTO_MAX_HEIGHT * self.scale;
             let border = self.palette.panel_border();
             let photos = card.pictures();
-            let pictures =
-                div().flex().flex_col().gap(px(gap)).w_full().children(
-                    photos.chunks(columns).enumerate().map(|(row, pictures)| {
-                        div()
-                            .flex()
-                            .gap(px(gap))
-                            .children(pictures.iter().enumerate().map(|(column, picture)| {
-                                let index = row * columns + column;
-                                let photos = photos.clone();
-                                let single = count == 1;
-                                let aspect = if picture.width > 0 && picture.height > 0 {
-                                    picture.width as f32 / picture.height as f32
-                                } else {
-                                    4. / 3.
-                                };
-                                let landscape = detail && single && aspect > 1.;
-                                let natural_height = content_width / aspect;
-                                let (width, height) = if !single {
-                                    (cell, cell)
-                                } else if landscape {
-                                    (content_width, natural_height.min(landscape_max_height))
-                                } else {
-                                    let width = content_width
-                                        .min(360. * self.scale)
-                                        .min(280. * self.scale * aspect);
-                                    (width, width / aspect)
-                                };
-                                Button::new(format!("dynamic-image-{}-{index}", id.0))
-                                    .ghost()
-                                    .p_0()
-                                    .min_w_0()
-                                    .rounded_md()
-                                    .overflow_hidden()
-                                    .border_1()
-                                    .border_color(border)
-                                    .h(px(height))
-                                    .when_else(
-                                        single,
-                                        |image| image.max_w_full().w(px(width)),
-                                        |image| image.flex_1(),
+            let pictures = div().flex().flex_col().gap(px(gap)).w_full().children(
+                photos.chunks(columns).enumerate().map(|(row, pictures)| {
+                    div()
+                        .flex()
+                        .gap(px(gap))
+                        .children(pictures.iter().enumerate().map(|(column, picture)| {
+                            let index = row * columns + column;
+                            let photos = photos.clone();
+                            let single = count == 1;
+                            let aspect = if picture.width > 0 && picture.height > 0 {
+                                picture.width as f32 / picture.height as f32
+                            } else {
+                                4. / 3.
+                            };
+                            let landscape = detail && single && aspect > 1.;
+                            let natural_height = content_width / aspect;
+                            let (width, height) = if !single {
+                                (cell, cell)
+                            } else if landscape {
+                                (content_width, natural_height.min(landscape_max_height))
+                            } else {
+                                let width =
+                                    content_width.min(360. * self.scale).min(280. * self.scale * aspect);
+                                (width, width / aspect)
+                            };
+                            let actions =
+                                pictures::actions(photos.clone(), index, width, height, palette);
+                            Button::new(format!("dynamic-image-{}-{index}", id.0))
+                                .ghost()
+                                .p_0()
+                                .min_w_0()
+                                .rounded_md()
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(border)
+                                .h(px(height))
+                                .when_else(
+                                    single,
+                                    |image| image.max_w_full().w(px(width)),
+                                    |image| image.flex_1(),
+                                )
+                                .accessibility_label(format!("查看图片 {}", index + 1))
+                                .child(
+                                    ui::cover(
+                                        Some(&picture.url),
+                                        if !single
+                                            || (landscape && natural_height > landscape_max_height)
+                                        {
+                                            ObjectFit::Cover
+                                        } else {
+                                            ObjectFit::Contain
+                                        },
                                     )
-                                    .accessibility_label(format!("查看图片 {}", index + 1))
-                                    .child(
-                                        ui::cover(
-                                            Some(&picture.url),
-                                            if !single
-                                                || (landscape && natural_height > landscape_max_height)
-                                            {
-                                                ObjectFit::Cover
-                                            } else {
-                                                ObjectFit::Contain
-                                            },
-                                        )
-                                        .relative()
-                                        .children(
-                                            pictures::actions(photos.clone(), index, width, height),
-                                        ),
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        pictures::open(photos.clone(), index, window, cx);
-                                    })
-                            }))
-                            .children((pictures.len()..columns).map(|_| div().flex_1().min_w_0()))
-                    }),
-                );
+                                    .relative()
+                                    .children(actions),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    pictures::open(photos.clone(), index, window, cx);
+                                })
+                        }))
+                        .children((pictures.len()..columns).map(|_| div().flex_1().min_w_0()))
+                }),
+            );
             content = content.child(pictures);
         }
         if let Some(media) = self.prefs.filters.visible_media(post) {
