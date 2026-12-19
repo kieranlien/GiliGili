@@ -26,6 +26,7 @@ use gpui_kit::{
     px, relative, rgb,
 };
 
+use ui_kit::gallery::{CardMenu, CardRemoval};
 use ui_downloads::{
     cache::{GroupKey, episode_order, group_key},
     cache_cover,
@@ -347,7 +348,7 @@ impl MainView {
         let compact = items.len() <= 2 && width / scale >= 640.;
         let card_width = (width - rail.gap()) / 2.;
         let count = items.len();
-        let render = move |_: &Self, index: usize, width: f32, cx: &Context<Self>| {
+        let render = move |view: &Self, index: usize, width: f32, cx: &Context<Self>| {
             let queue = downloads.read(cx);
             let entry = queue.entries().ok()?.get(*items.get(index)?)?;
             let key = entry.key();
@@ -358,8 +359,8 @@ impl MainView {
                 progress,
                 palette,
             );
-            let available =
-                matches!(queue.media_availability(&key), Some(MediaAvailability::Available { .. }));
+            let media = queue.media_availability(&key);
+            let available = matches!(media, Some(MediaAvailability::Available { .. }));
             let subtitle = if available {
                 page::progress_label(progress).unwrap_or_else(|| "已缓存".into())
             } else if queue.checking_media() {
@@ -381,6 +382,7 @@ impl MainView {
                     .bg(palette.surface_fill())
                     .p_2()
                     .child(metrics.thumbnail(cover))
+                    .pr(ui::rem(72.))
                     .child(
                         div()
                             .flex_1()
@@ -395,42 +397,41 @@ impl MainView {
                                     .line_clamp(2)
                                     .child(title.to_owned()),
                             )
-                            .child(ui::caption(palette).text_xs().child(subtitle)),
+                            .child(ui::caption(palette).text_xs().truncate().child(subtitle)),
                     )
             } else {
                 page::media_card(("offline", index), title, subtitle, cover, width, palette)
             };
-            Some(
-                card.when(available, |card| {
-                    card.role(Role::Link)
-                        .aria_label(title.to_owned())
-                        .focusable()
-                        .tab_stop(true)
-                        .cursor_pointer()
-                        .hover(move |card| card.text_color(rgb(palette.accent)))
-                        .focus_visible(move |card| card.bg(palette.hover_fill()))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            let queue = downloads::global(cx);
-                            let queue = queue.read(cx);
-                            let Some(entry) = queue.get(&key) else { return };
-                            let group = group_key(entry);
-                            let mut episodes = queue
-                                .entries()
-                                .unwrap_or_default()
-                                .iter()
-                                .filter(|item| {
-                                    OfflineTab::Cached.includes(item)
-                                        && item.options.kind() == key.kind
-                                        && group_key(item) == group
-                                })
-                                .collect::<Vec<_>>();
-                            episodes.sort_by_key(|entry| episode_order(entry));
-                            let playlist = episodes.into_iter().map(Entry::key).collect();
-                            view.open_cached(key.clone(), playlist, window, cx);
-                        }))
-                })
-                .into_any_element(),
-            )
+            let (menu, actions) = view.cached_controls(entry, media, None, queue.refreshing(), cx);
+            let card = actions.attach(card, palette);
+            Some(menu.attach(card.when(available, |card| {
+                card.role(Role::Link)
+                    .aria_label(title.to_owned())
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(move |card| card.text_color(rgb(palette.accent)))
+                    .focus_visible(move |card| card.bg(palette.hover_fill()))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        let queue = downloads::global(cx);
+                        let queue = queue.read(cx);
+                        let Some(entry) = queue.get(&key) else { return };
+                        let group = group_key(entry);
+                        let mut episodes = queue
+                            .entries()
+                            .unwrap_or_default()
+                            .iter()
+                            .filter(|item| {
+                                OfflineTab::Cached.includes(item)
+                                    && item.options.kind() == key.kind
+                                    && group_key(item) == group
+                            })
+                            .collect::<Vec<_>>();
+                        episodes.sort_by_key(|entry| episode_order(entry));
+                        let playlist = episodes.into_iter().map(Entry::key).collect();
+                        view.open_cached(key.clone(), playlist, window, cx);
+                    }))
+            })))
         };
         if compact {
             section.child(rail.row((0..count).filter_map(|index| render(self, index, card_width, cx))))
@@ -785,36 +786,13 @@ impl MainView {
             palette,
         )
         .compact(layout == MediaLayout::List);
-        let content = row.content(title, &subtitle, Some(cover));
         let selecting = cache.selection.is_some();
-        let actions = (!selecting).then(|| {
-            let directory = entry.directory();
-            let remove = key.clone();
-            page::RowActions::default()
-                .when(media == Some(MediaAvailability::Incomplete), |actions| {
-                    let key = key.clone();
-                    actions.child(
-                        page::icon_button("retry-cache", IconName::Download, "重新下载")
-                            .disabled(busy)
-                            .on_click(move |_, _, cx| {
-                                downloads::global(cx)
-                                    .update(cx, |queue, cx| queue.retry_cached(&key, cx))
-                            }),
-                    )
-                })
-                .child(
-                    page::icon_button("cache-folder", IconName::FolderOpen, cache_folder_label())
-                        .on_click(move |_, _, cx| cx.open_with_system(&directory)),
-                )
-                .child(self.cache_row_menu(entry, inspect, busy, cx))
-                .child(
-                    page::icon_button("remove-cache", IconName::Trash, "删除离线缓存")
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.confirm_cache_removal(vec![remove.clone()], window, cx);
-                        })),
-                )
-        });
+        let mut row = row;
+        if !selecting {
+            let (menu, actions) = self.cached_controls(entry, media, Some(inspect), busy, cx);
+            row = row.actions(Some(actions)).menu(Some(menu));
+        }
+        let content = row.content(title, &subtitle, Some(cover));
         let selection = cache.selection.as_ref().map(|selection| {
             let checked = selection.contains(&key);
             let key = key.clone();
@@ -827,25 +805,22 @@ impl MainView {
                 }),
             )
         });
+        let content = content.when(bytes.is_some() && !selecting, |row| {
+            let playlist = playlist.clone();
+            row.role(Role::Link)
+                .aria_label(title.to_owned())
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .focus_visible(move |row| row.bg(palette.hover_fill()).text_color(rgb(palette.accent)))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_cached(key.clone(), playlist.to_vec(), window, cx)
+                }))
+        });
         let row = row
             .metadata(bytes.map(ui::format_bytes))
             .selection(selection)
-            .actions(actions)
-            .render(content)
-            .when(bytes.is_some() && !selecting, |row| {
-                let playlist = playlist.clone();
-                row.role(Role::Link)
-                    .aria_label(title.to_owned())
-                    .focusable()
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .focus_visible(move |row| {
-                        row.bg(palette.hover_fill()).text_color(rgb(palette.accent))
-                    })
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_cached(key.clone(), playlist.to_vec(), window, cx)
-                    }))
-            });
+            .render(content);
         div().min_w_0().flex().flex_col().child(row).when(inspect, |row| {
             row.child(metadata_details(app.offline().metadata(entry), palette))
         })
@@ -882,11 +857,15 @@ impl MainView {
         let key = entry.key();
         let selection = Self::cache_entry_checkbox(cache, entry, cx);
         let checked = selection.as_ref().is_some_and(|(_, checked)| *checked);
-        let action = match entry.state {
-            State::Downloading => Some((IconName::Pause, "暂停")),
-            State::Queued => Some((IconName::ArrowUp, "优先下载")),
-            State::Paused | State::Failed(_) => Some((IconName::Download, "继续下载")),
-            State::Complete | State::Removing | State::DeleteFailed(_) => None,
+        let action = if selection.is_some() {
+            None
+        } else {
+            match entry.state {
+                State::Downloading => Some((IconName::Pause, "暂停")),
+                State::Queued => Some((IconName::ArrowUp, "优先下载")),
+                State::Paused | State::Failed(_) => Some((IconName::Download, "继续下载")),
+                State::Complete | State::Removing | State::DeleteFailed(_) => None,
+            }
         };
         let activate = || {
             let key = key.clone();
@@ -899,7 +878,7 @@ impl MainView {
             .total
             .filter(|&total| total > 0)
             .map(|total| (entry.progress.bytes as f32 / total as f32).clamp(0., 1.));
-        page::interactive_row(format!("{}-{}-{:?}", key.bvid, key.cid, key.kind), palette)
+        let row = page::interactive_row(format!("{}-{}-{:?}", key.bvid, key.cid, key.kind), palette)
             .flex()
             .items_center()
             .gap_2()
@@ -959,73 +938,116 @@ impl MainView {
                     .icon(icon)
                     .label(label)
                     .on_click(activate())
-            }))
-            .child(page::RowActions::default().child(self.cache_row_menu(entry, false, busy, cx)))
+            }));
+        if cache.selection.is_some() {
+            row.into_any_element()
+        } else {
+            let remove = self.cache_removal(entry, busy, cx);
+            let menu = self.cache_row_menu(entry, None, busy, remove, cx);
+            let more = menu.more();
+            menu.bind(row.child(more))
+        }
+    }
+
+    fn cached_controls(
+        &self,
+        entry: &Entry,
+        media: Option<MediaAvailability>,
+        inspect: Option<bool>,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> (CardMenu, page::RowActions) {
+        let quick = if media == Some(MediaAvailability::Incomplete) {
+            let retry = entry.key();
+            page::RowActions::icon_button("retry-cache", IconName::Download, "重新下载")
+                .disabled(busy)
+                .on_click(move |_, _, cx| {
+                    downloads::global(cx).update(cx, |queue, cx| queue.retry_cached(&retry, cx))
+                })
+        } else {
+            let directory = entry.directory();
+            page::RowActions::icon_button("cache-folder", IconName::FolderOpen, cache_folder_label())
+                .on_click(move |_, _, cx| cx.open_with_system(&directory))
+        };
+        let remove = self.cache_removal(entry, busy, cx);
+        let actions = page::RowActions::default().child(quick).child(remove.button());
+        (self.cache_row_menu(entry, inspect, busy, remove, cx), actions)
+    }
+
+    fn cache_removal(&self, entry: &Entry, busy: bool, cx: &Context<Self>) -> CardRemoval {
+        let key = entry.key();
+        let label = match entry.state {
+            State::Complete => "删除离线缓存",
+            State::DeleteFailed(_) => "删除",
+            _ => "取消任务",
+        };
+        CardRemoval::new(
+            label,
+            busy || entry.state == State::Removing,
+            cx.listener(move |view, _, window, cx| {
+                view.confirm_cache_removal(vec![key.clone()], window, cx);
+            }),
+        )
     }
 
     fn cache_row_menu(
         &self,
         entry: &Entry,
-        inspect: bool,
+        inspect: Option<bool>,
         busy: bool,
+        remove: CardRemoval,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> CardMenu {
         let key = entry.key();
+        let directory = entry.directory();
         let cached = entry.state == State::Complete;
-        let removing = entry.state == State::Removing;
-        let remove_label = if matches!(entry.state, State::DeleteFailed(_)) {
-            "删除"
-        } else {
-            "取消任务"
-        };
         let view = cx.weak_entity();
-        page::more_button("cache-menu").dropdown_menu_with_anchor(
-            Anchor::TopCenter,
-            move |mut menu, window, cx| {
-                if cached {
-                    let view = view.clone();
-                    let target = key.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(if inspect {
-                            "收起空降片段"
-                        } else {
-                            "空降片段"
-                        })
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                let Some(cache) = view.offline() else {
-                                    return;
-                                };
-                                let mut cache = cache.borrow_mut();
-                                cache.inspect =
-                                    (cache.inspect.as_ref() != Some(&target)).then(|| target.clone());
-                                cx.notify();
-                            });
-                        }),
-                    );
-                    return if busy {
-                        menu.item(PopupMenuItem::new("更新缓存资料").disabled(true))
-                    } else {
-                        let key = key.clone();
-                        menu.submenu("更新缓存资料", window, cx, move |menu, _, _| {
-                            refresh_items(menu, std::slice::from_ref(&key))
-                        })
-                    };
-                }
+        CardMenu::new(None, move |mut menu, window, cx| {
+            if cached {
+                let directory = directory.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(cache_folder_label())
+                        .on_click(move |_, _, cx| cx.open_with_system(&directory)),
+                );
+            }
+            if let Some(inspect) = inspect {
                 let view = view.clone();
-                let key = key.clone();
-                menu.item(
-                    PopupMenuItem::new(remove_label)
-                        .danger()
-                        .disabled(busy || removing)
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.confirm_cache_removal(vec![key.clone()], window, cx);
-                            });
-                        }),
-                )
-            },
-        )
+                let target = key.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(if inspect {
+                        "收起空降片段"
+                    } else {
+                        "空降片段"
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            let Some(cache) = view.offline() else {
+                                return;
+                            };
+                            let mut cache = cache.borrow_mut();
+                            cache.inspect =
+                                (cache.inspect.as_ref() != Some(&target)).then(|| target.clone());
+                            cx.notify();
+                        });
+                    }),
+                );
+                menu = if busy {
+                    menu.item(PopupMenuItem::new("更新缓存资料").disabled(true))
+                } else {
+                    let key = key.clone();
+                    menu.submenu("更新缓存资料", window, cx, move |menu, _, _| {
+                        refresh_items(menu, std::slice::from_ref(&key))
+                    })
+                };
+            }
+            menu.item(ui::feedback::copy_text_item(
+                "复制链接",
+                format!("https://www.bilibili.com/video/{}", key.bvid),
+            ))
+            .item(ui::feedback::copy_text_item("复制 BV 号", key.bvid.to_string()))
+            .separator()
+            .item(remove.item())
+        })
     }
 
     fn confirm_cache_removal(&mut self, keys: Vec<Key>, window: &mut Window, cx: &mut Context<Self>) {
