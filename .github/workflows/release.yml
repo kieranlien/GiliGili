@@ -303,6 +303,7 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
             package: macos-arm64.dmg
+            deployment_target: &macos-target '13.0'
           - runner: windows-2025
             target: x86_64-pc-windows-gnu
             package: windows-x64.exe
@@ -316,6 +317,7 @@ jobs:
       BUILD_SYSTEM: ${{ matrix.runner }}
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
       WINDOWS_MSIX_NAME: ${{ matrix.msix }}
       RELEASE_PROFILE: dist
 
@@ -324,7 +326,7 @@ jobs:
 
       - name: Install macOS build tools
         if: runner.os == 'macOS'
-        run: brew install vulkan-headers vulkan-loader gnutls libass little-cms2 zimg pkgconf dylibbundler uv
+        run: brew install autoconf automake libtool pkgconf dylibbundler uv
 
       - name: Install MinGW and Vulkan loader
         if: runner.os == 'Windows'
@@ -377,6 +379,51 @@ jobs:
           mkdir -p dist
           cargo run --locked -p xtask -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
+      - &verify-macos
+        name: Verify macOS DMG and bundled playback library
+        if: runner.os == 'macOS'
+        run: |
+          image="dist/$ARTIFACT_NAME"
+          mount="$RUNNER_TEMP/macos-dmg"
+          hdiutil verify "$image"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'cd "$RUNNER_TEMP" && hdiutil detach "$mount"' EXIT
+          app="$mount/GiliGili.app"
+          codesign --verify --deep --strict "$app"
+          cd "$app/Contents"
+          arch=$(uname -m)
+          for file in MacOS/giligili Frameworks/*.dylib; do
+            lipo "$file" -verify_arch "$arch"
+            otool -arch "$arch" -l "$file" | awk -v file="$file" '
+              $2 == "LC_VERSION_MIN_MACOSX" { legacy = 1 }
+              $1 == "minos" || (legacy && $1 == "version") {
+                print file " requires macOS " $2
+                split($2, v, /[.]/)
+                found = 1
+                if (v[1] > 13 || (v[1] == 13 && (v[2] > 3 || (v[2] == 3 && v[3] > 0)))) exit 1
+                legacy = 0
+              }
+              END { if (!found) exit 1 }
+            '
+            otool -L "$file" | awk 'NR > 1 && $1 !~ /^(\/System\/|\/usr\/lib\/|@executable_path\/|@loader_path\/|@rpath\/)/ {print; bad=1} END {exit bad}'
+          done
+          mkdir -p "$RUNNER_TEMP/probe/MacOS"
+          ln -s "$PWD/Frameworks" "$RUNNER_TEMP/probe/Frameworks"
+          clang -arch "$arch" -x c -o "$RUNNER_TEMP/probe/MacOS/check" - <<'EOF'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(void) {
+              void *lib = dlopen("Frameworks/libmpv.2.dylib", RTLD_NOW);
+              if (!lib) {
+                  puts(dlerror());
+                  return 1;
+              }
+              return !dlsym(lib, "mpv_giligili_render_corevideo_v2")
+                  || !dlsym(lib, "mpv_giligili_interpolate_v1");
+          }
+          EOF
+          "$RUNNER_TEMP/probe/MacOS/check"
+
       - name: Build Windows packages
         if: runner.os == 'Windows'
         shell: pwsh
@@ -418,7 +465,7 @@ jobs:
       RUST_TARGET: x86_64-apple-darwin
       ARTIFACT_NAME: giligili-macos-x64.dmg
       RELEASE_PROFILE: dist
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      MACOSX_DEPLOYMENT_TARGET: *macos-target
     steps:
       - *checkout
       - name: Install Intel macOS build tools
@@ -431,48 +478,14 @@ jobs:
           printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
           sudo installer -pkg "$installer" -target /
           sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -N install libass gnutls curl libiconv lcms2 zimg vulkan-headers pkgconfig nasm dylibbundler uv
+          sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm dylibbundler uv
           echo /opt/local/bin >> "$GITHUB_PATH"
-          {
-            echo "CPATH=/opt/local/include"
-            echo "LDFLAGS=/opt/local/lib/libiconv.dylib"
-            echo "PKG_CONFIG_PATH=/opt/local/lib/pkgconfig:/opt/local/share/pkgconfig"
-          } >> "$GITHUB_ENV"
       - *install-rust
       - *cache-rust
       - uses: ./.github/actions/build-libmpv
       - *build-release
       - *bundle-macos
-      - name: Verify Intel DMG and bundled playback library
-        run: |
-          image="dist/$ARTIFACT_NAME"
-          mount="$RUNNER_TEMP/intel-dmg"
-          hdiutil verify "$image"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
-          trap 'cd "$RUNNER_TEMP" && hdiutil detach "$mount"' EXIT
-          app="$mount/GiliGili.app"
-          codesign --verify --deep --strict "$app"
-          cd "$app/Contents"
-          for file in MacOS/giligili Frameworks/*.dylib; do
-            lipo "$file" -verify_arch x86_64
-            otool -L "$file" | awk 'NR > 1 && $1 !~ /^(\/System\/|\/usr\/lib\/|@executable_path\/|@loader_path\/|@rpath\/)/ {print; bad=1} END {exit bad}'
-          done
-          mkdir -p "$RUNNER_TEMP/probe/MacOS"
-          ln -s "$PWD/Frameworks" "$RUNNER_TEMP/probe/Frameworks"
-          clang -arch x86_64 -x c -o "$RUNNER_TEMP/probe/MacOS/check" - <<'EOF'
-          #include <dlfcn.h>
-          #include <stdio.h>
-          int main(void) {
-              void *lib = dlopen("Frameworks/libmpv.2.dylib", RTLD_NOW);
-              if (!lib) {
-                  puts(dlerror());
-                  return 1;
-              }
-              return !dlsym(lib, "mpv_giligili_render_corevideo_v2")
-                  || !dlsym(lib, "mpv_giligili_interpolate_v1");
-          }
-          EOF
-          "$RUNNER_TEMP/probe/MacOS/check"
+      - *verify-macos
       - *upload-installer
 
   verify_appimage:

@@ -22,12 +22,15 @@ source "$scripts/fetch-source"
 
 case $(uname -s) in
     Darwin)
+        export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0}
+        export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+        unset PKG_CONFIG_PATH
         gl=disabled
         cxx=c++
         link_flags="-Wl,-dead_strip -Wl,-exported_symbol,_mpv_*"
         meson=(uvx --from "meson==$meson_version" --with ninja==1.13.0 --with jinja2==3.1.6 meson)
-        ffmpeg=(--enable-gnutls --enable-videotoolbox)
-        mpv=(-Dgpl=false -Dlibcurl=enabled -Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled)
+        ffmpeg=(--enable-openssl --enable-videotoolbox)
+        mpv=(-Dgpl=false -Dlibcurl=disabled -Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled "-Dswift-flags=-target $(uname -m)-apple-macosx$MACOSX_DEPLOYMENT_TARGET")
         library=lib/libmpv.2.dylib
         ;;
     Linux)
@@ -69,7 +72,17 @@ fi
 fetch dav1d https://codeload.github.com/videolan/dav1d/tar.gz/refs/tags/1.5.3 cbe212b02faf8c6eed5b6d55ef8a6e363aaab83f15112e960701a9c3df813686
 fetch ffmpeg https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
 fetch libplacebo https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.387.0 f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5
+if [[ $OSTYPE == darwin* || $OSTYPE == linux* ]]; then
+    fetch libass https://codeload.github.com/libass/libass/tar.gz/refs/tags/0.17.4 c287d180d93dc9c9021872574b618ac49027e84cc90e1289318b1ee68bb42251
+fi
 if [[ $OSTYPE == darwin* ]]; then
+    fetch openssl https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+    fetch freetype https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz 36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f
+    fetch fribidi https://codeload.github.com/fribidi/fribidi/tar.gz/refs/tags/v1.0.16 5a1d187a33daa58fcee2ad77f0eb9d136dd6fa4096239199ba31e850d397e8a8
+    fetch harfbuzz https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/refs/tags/14.2.0 c652d5d94971031654ab3989891a490a895d3e3f2b71171c62692b28e94b1b93
+    fetch lcms2 https://codeload.github.com/mm2/Little-CMS/tar.gz/refs/tags/lcms2.18 4f52a4459a93ac02b88e49b04dc0679e52fc92d36d3b722e5a1a44dbe8118236
+    fetch zimg https://codeload.github.com/sekrit-twc/zimg/tar.gz/refs/tags/release-3.0.6 be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577
+    fetch libplacebo/3rdparty/Vulkan-Headers https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.341 8876aad926b2e72bdefddc34885472d5332e2d20aa3ed57313466f0bc982cf3f
     fetch libplacebo/3rdparty/fast_float https://codeload.github.com/fastfloat/fast_float/tar.gz/97b54ca9e75f5303507699d27c6b4f4efe4641a1 2b132274539286e41f37857cac22aa8441d21bd86d55de825a3342b149f66801
 elif [[ ${MSYSTEM:-} != CLANGARM64 ]]; then
     fetch nv-codec-headers https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.2.72.0 dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563
@@ -77,7 +90,6 @@ fi
 if [[ $OSTYPE == linux* ]]; then
     fetch libdrm https://dri.freedesktop.org/libdrm/libdrm-2.4.120.tar.xz 3bf55363f76c7250946441ab51d3a6cc0ae518055c0ff017324ab76cdefb327a
     fetch libdisplay-info https://deb.debian.org/debian/pool/main/libd/libdisplay-info/libdisplay-info_0.2.0.orig.tar.bz2 f6cf2ddbba3753ae38de5113d1fcb8fab977dfaf5fb07b38cd68d8482765e208
-    fetch libass https://codeload.github.com/libass/libass/tar.gz/refs/tags/0.17.4 c287d180d93dc9c9021872574b618ac49027e84cc90e1289318b1ee68bb42251
 fi
 
 export PKG_CONFIG_PATH="$PWD/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -113,6 +125,26 @@ build() {
         --wrap-mode=nodownload -Ddebug=false -Dauto_features=disabled -Dstrip=true "$@"
     "${meson[@]}" install -C "$name-build"
 }
+
+if [[ $OSTYPE == darwin* ]]; then
+    (
+        cd openssl
+        ./Configure "darwin64-$(uname -m)-cc" --prefix="$prefix" --openssldir=/etc/ssl no-shared no-tests no-module
+        make -j"$jobs" install_dev
+    )
+    build freetype --default-library=static -Dharfbuzz=disabled -Dzlib=system
+    build fribidi --default-library=static -Ddocs=false -Dbin=false -Dtests=false
+    build harfbuzz --default-library=static -Dfreetype=enabled -Dtests=disabled -Dutilities=disabled \
+        -Dsubset=disabled -Draster=disabled -Dvector=disabled -Dgpu=disabled
+    build libass --default-library=static -Dcoretext=enabled -Dasm=enabled
+    build lcms2 --default-library=static -Dtests=disabled
+    (
+        cd zimg
+        ./autogen.sh
+        ./configure --prefix="$prefix" --disable-shared --enable-static
+        make -j"$jobs" install
+    )
+fi
 
 build dav1d --default-library=static -Denable_tools=false -Denable_tests=false
 
@@ -156,7 +188,17 @@ export LDFLAGS="${LDFLAGS:-} $link_flags"
 build mpv -Dlua=disabled -Dlibmpv=true -Dcplayer=false -Db_lundef=true -Dbuild-date=false -Diconv=enabled \
     -Dvector=enabled -Dlcms2=enabled -Dzimg=enabled -Dzlib=enabled -Dgl="$gl" -Dplain-gl="$gl" "${mpv[@]}"
 cp -L "deps/$library" ../build/
-if [[ $OSTYPE == linux* ]]; then
+if [[ $OSTYPE == darwin* ]]; then
+    {
+        echo "This software is based in part on the work of the FreeType Team."
+        for license in mpv/LICENSE.LGPL ffmpeg/COPYING.LGPLv2.1 dav1d/COPYING libplacebo/LICENSE \
+            libplacebo/3rdparty/fast_float/LICENSE-MIT openssl/LICENSE.txt freetype/docs/FTL.TXT \
+            fribidi/COPYING harfbuzz/COPYING libass/COPYING lcms2/LICENSE zimg/COPYING; do
+            printf '\n%s\n\n' "$license"
+            cat "$license"
+        done
+    } > ../build/libmpv.LICENSE
+elif [[ $OSTYPE == linux* ]]; then
     patchelf --set-rpath "\$ORIGIN" ../build/libmpv.so.2
 elif [[ $library == bin/* ]]; then
     copy_dependencies() {

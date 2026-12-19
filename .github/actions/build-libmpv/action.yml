@@ -9,13 +9,15 @@ runs:
       run: |
         case "$RUNNER_OS" in
           Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
-          macOS) packages=(libass gnutls libcurl) ;;
+          macOS) versions=$MACOSX_DEPLOYMENT_TARGET ;;
           Windows)
             export PATH="$(cygpath -u "$MINGW_BIN"):$PATH"
             packages=(libass shaderc spirv-cross-c-shared)
             ;;
         esac
-        versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
+        if [[ "$RUNNER_OS" != macOS ]]; then
+          versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
+        fi
         echo "versions=$versions" >> "$GITHUB_OUTPUT"
         mpv="$RUNNER_TEMP/mpv"
         echo "root=$mpv" >> "$GITHUB_OUTPUT"

@@ -123,6 +123,8 @@ jobs:
 
   macos-arm64:
     runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
     timeout-minutes: 90
     steps:
       - *checkout
@@ -132,7 +134,7 @@ jobs:
       - name: Install macOS playback dependencies
         run: |
           test "$(uname -m)" = arm64
-          brew install ffmpeg vulkan-headers vulkan-loader gnutls libass little-cms2 zimg pkgconf uv
+          brew install ffmpeg autoconf automake libtool pkgconf uv
 
       - uses: ./.github/actions/build-libmpv
         env:
@@ -141,6 +143,9 @@ jobs:
 
       - name: Build desktop client and playback tests
         run: *build-playback
+
+      - name: Check playback network and TLS
+        run: cargo test --profile ci --locked -p media-mpv --lib playback::tests::network
 
       - name: Check playback controls, video and audio
         timeout-minutes: 4
