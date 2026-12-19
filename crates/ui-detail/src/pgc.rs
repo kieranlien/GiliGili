@@ -736,9 +736,7 @@ impl DetailView {
                                 .on_click(move |_, window, cx| {
                                     let _ = owner.update(cx, |view, cx| {
                                         if popup {
-                                            view.close_control_panel();
-                                            window.focus(&view.focus, cx);
-                                            cx.notify();
+                                            view.dismiss_episode_picker(window, cx);
                                         }
                                         view.pick_season_episode(group, index, window, cx)
                                     });

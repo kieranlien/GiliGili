@@ -65,6 +65,7 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
                     volume: Default::default(),
                 },
                 target: None,
+                mode_switch: false,
                 startup_trace: None,
             },
             "GiliGili test",

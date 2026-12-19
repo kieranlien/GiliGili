@@ -39,6 +39,7 @@ pub fn start_muted_preview(
         video: VideoOptions::default(),
         output,
         target: window.video_target(),
+        mode_switch: false,
         startup_trace: None,
     };
     let (player, updates) = playback_backend(cx).start_preview(

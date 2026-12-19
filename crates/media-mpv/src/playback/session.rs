@@ -139,6 +139,13 @@ impl SessionSlot {
         Some(NativeSession(self))
     }
 
+    pub(super) fn take_mode_switch(&self) -> Option<Job> {
+        self.lock()
+            .worker(thread::current().id())?
+            .pending
+            .take_if(|job| job.options.mode_switch)
+    }
+
     pub(super) fn next(&self) -> Option<Job> {
         let id = thread::current().id();
         let (mut state, _) = self

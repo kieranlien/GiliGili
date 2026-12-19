@@ -2299,6 +2299,11 @@ impl Render for MainView {
                 detail.update(cx, |detail, cx| {
                     detail.set_layout(width, height, title_placement, palette, &self.settings, cx)
                 });
+                if self.audio_panel == Some(background_playback::AudioPanel::Episodes)
+                    && detail.read(cx).episode_sidebar_visible(cx)
+                {
+                    self.audio_panel = None;
+                }
                 detail.into_any_element()
             }
             Route::Live { view, .. } => {

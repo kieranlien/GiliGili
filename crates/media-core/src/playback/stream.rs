@@ -118,6 +118,10 @@ impl StreamState {
         self.load == Load::Ready
     }
 
+    pub fn set_frame_required(&mut self, required: bool) {
+        self.frame_required = required;
+    }
+
     pub fn reopen(&mut self, audio_required: bool) -> Option<Duration> {
         self.audio_required = audio_required;
         if !self.awaiting_seek() {

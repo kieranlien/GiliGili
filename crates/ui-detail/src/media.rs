@@ -44,7 +44,7 @@ use media_core::{
     source::Source,
 };
 
-use super::{DetailView, Load, Playback, chrome::ControlPanel};
+use super::{DetailView, Load, Playback, VideoFrame, chrome::ControlPanel};
 
 pub(super) enum ResolvedPlayback {
     Local(Box<LocalMedia>),
@@ -805,6 +805,34 @@ impl DetailView {
                 && matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
     }
 
+    fn switch_track(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.cancel_player_input(cx);
+        let audio = self.media.audio_only;
+        let Playback::Active { player, status, media_track, .. } = &mut self.playback else {
+            return false;
+        };
+        if !matches!(status.phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+            || status.info.as_ref().is_none_or(|info| info.audio.is_none())
+            || !player.switch_audio_only(audio)
+        {
+            return false;
+        }
+        media_track.set_vod_mode(audio);
+        let position = status.confirmed_position.unwrap_or_default();
+        if audio {
+            self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
+            self.danmaku.release_overlay(cx);
+        } else {
+            VideoFrame::bind_display(&self.frame, player.as_ref(), window, cx);
+            if self.playback_kind().supports_danmaku_controls() {
+                self.start_danmaku(position, cx);
+            }
+        }
+        self.sync_playback_resources(window, cx);
+        self.sync_menu_controls(window, cx);
+        true
+    }
+
     pub fn toggle_audio_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_toggle_audio() {
             return;
@@ -822,7 +850,7 @@ impl DetailView {
         }
         if self.media.audio_only && matches!(self.playback, Playback::Idle) {
             self.play(window, cx);
-        } else {
+        } else if !self.switch_track(window, cx) {
             self.restart_selection(None, window, cx);
         }
         self.close_control_panel();

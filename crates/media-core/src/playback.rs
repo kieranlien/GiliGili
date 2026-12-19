@@ -74,6 +74,10 @@ pub trait Backend: Send + Sync {
 }
 
 pub trait Player {
+    fn switch_audio_only(&self, _enabled: bool) -> bool {
+        false
+    }
+
     fn is_running(&self) -> bool {
         true
     }
@@ -393,6 +397,7 @@ mod tests {
 }
 
 pub enum Command {
+    SetAudioOnly(bool),
     TogglePause,
     SetPaused(bool),
     Suspend,
@@ -448,6 +453,16 @@ pub enum Mode {
     Live { audio_only: bool },
 }
 
+impl Mode {
+    pub fn vod(audio_only: bool) -> Self {
+        if audio_only { Self::Audio } else { Self::Video }
+    }
+
+    pub fn audio_only(self) -> bool {
+        matches!(self, Self::Audio | Self::Live { audio_only: true })
+    }
+}
+
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Start {
     pub position: Option<Duration>,
@@ -460,6 +475,7 @@ pub struct Options {
     pub video: VideoOptions,
     pub output: OutputOptions,
     pub target: Option<Target>,
+    pub mode_switch: bool,
     pub startup_trace: Option<StartupTrace>,
 }
 

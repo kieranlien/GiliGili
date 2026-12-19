@@ -17,7 +17,6 @@ pub use crate::actions::MenuAction;
 use crate::{
     playback::{PlaybackWindow, update_in_owner_window},
     preferences::media::SystemMedia,
-    window::is_wayland,
 };
 
 pub enum TrackCommand {
@@ -412,43 +411,43 @@ fn ensure_backend(window: &Window, cx: &mut App) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum IdleSleepTarget {
-    System,
-    Window(AnyWindowHandle),
-}
-
+#[derive(Default)]
 struct IdleSleepInhibition {
-    target: IdleSleepTarget,
-    _task: Task<()>,
+    system: Option<Task<()>>,
+    display: Option<(AnyWindowHandle, Task<()>)>,
 }
 
 impl IdleSleepInhibition {
-    fn start(target: IdleSleepTarget, cx: &App) -> Self {
-        let task = cx.spawn(async move |cx| {
-            let _guard = match target {
-                IdleSleepTarget::System => {
-                    let inhibition = cx.update(|cx| cx.prevent_idle_sleep("GiliGili 正在播放媒体"));
-                    match inhibition.await {
-                        Ok(guard) => guard,
-                        Err(error) => {
-                            eprintln!("无法阻止播放期间的系统自动休眠（{error:#}）。");
-                            return;
-                        }
-                    }
-                }
-                IdleSleepTarget::Window(window) => {
-                    let Ok(Some(guard)) =
-                        window.update(cx, |_, window, _| window.prevent_idle_while_visible())
-                    else {
-                        return;
-                    };
-                    guard
-                }
-            };
-            pending::<()>().await;
+    fn sync(&mut self, mode: Mode, status: &Status, video_window: Option<AnyWindowHandle>, cx: &App) {
+        if !matches!(status.phase, Phase::Playing | Phase::Buffering) {
+            *self = Self::default();
+            return;
+        }
+        self.system.get_or_insert_with(|| {
+            let request = cx.prevent_idle_sleep("GiliGili 正在播放媒体");
+            cx.spawn(async move |_| match request.await {
+                Ok(_guard) => pending::<()>().await,
+                Err(error) => eprintln!("无法阻止播放期间的系统自动休眠（{error:#}）。"),
+            })
         });
-        Self { target, _task: task }
+        let target = video_window.filter(|_| !mode.audio_only() && status.display_size.is_some());
+        if self.display.as_ref().map(|(window, _)| *window) == target {
+            return;
+        }
+        self.display = target.map(|window| {
+            let task = cx.spawn(async move |cx| {
+                let Ok(request) = window.update(cx, |_, window, cx| {
+                    window.prevent_display_sleep("GiliGili 正在播放视频", cx)
+                }) else {
+                    return;
+                };
+                match request.await {
+                    Ok(_guard) => pending::<()>().await,
+                    Err(error) => eprintln!("无法阻止视频播放期间的自动熄屏（{error:#}）。"),
+                }
+            });
+            (window, task)
+        });
     }
 }
 
@@ -457,7 +456,7 @@ pub struct Track {
     mode: Mode,
     shared: Shared,
     suspended: Option<Active>,
-    idle_sleep_inhibition: Option<IdleSleepInhibition>,
+    idle_sleep_inhibition: IdleSleepInhibition,
     online: Option<app_core::offline::OnlinePlayback>,
     _commands: Task<()>,
 }
@@ -570,7 +569,7 @@ impl Track {
             mode,
             shared,
             suspended: None,
-            idle_sleep_inhibition: None,
+            idle_sleep_inhibition: IdleSleepInhibition::default(),
             online: None,
             _commands: commands,
         }
@@ -585,33 +584,29 @@ impl Track {
         self
     }
 
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn set_vod_mode(&mut self, audio_only: bool) {
+        self.mode = Mode::vod(audio_only);
+    }
+
     pub fn sync_resources(&mut self, status: &Status, video_window: Option<AnyWindowHandle>, cx: &App) {
-        if self.suspended.is_none()
-            && let Some(playback) = &mut self.online
-        {
+        if self.suspended.is_some() {
+            return;
+        }
+        if let Some(playback) = &mut self.online {
             playback.update(&status.phase);
         }
-        let target = if self.suspended.is_some()
-            || !matches!(status.phase, Phase::Playing | Phase::Buffering)
-        {
-            None
-        } else if is_wayland(cx) && matches!(self.mode, Mode::Video | Mode::Live { audio_only: false }) {
-            video_window
-                .filter(|_| status.display_size.is_some())
-                .map(IdleSleepTarget::Window)
-        } else {
-            Some(IdleSleepTarget::System)
-        };
-        if self.idle_sleep_inhibition.as_ref().map(|active| active.target) != target {
-            self.idle_sleep_inhibition = target.map(|target| IdleSleepInhibition::start(target, cx));
-        }
+        self.idle_sleep_inhibition.sync(self.mode, status, video_window, cx);
     }
 
     pub fn release_resources(&mut self) {
         if let Some(playback) = &mut self.online {
             playback.suspend();
         }
-        self.idle_sleep_inhibition = None;
+        self.idle_sleep_inhibition = IdleSleepInhibition::default();
     }
 
     pub fn suspend(&mut self) {
@@ -728,6 +723,31 @@ impl Drop for Track {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn playback_keeps_only_visible_video_awake(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_empty_window().update(|window, _| window.window_handle());
+        let mut inhibition = IdleSleepInhibition::default();
+        let mut sync = |mode, phase, video_window, display_size, system, display| {
+            let status = Status { phase, display_size, ..Status::default() };
+            cx.update(|cx| inhibition.sync(mode, &status, video_window, cx));
+            cx.run_until_parked();
+            assert_eq!(cx.active_idle_sleep_preventions(), system);
+            assert_eq!(cx.active_display_sleep_preventions(), display);
+        };
+        let size = Some([1280, 720]);
+        sync(Mode::Video, Phase::Buffering, Some(window), None, 1, 0);
+        sync(Mode::Video, Phase::Playing, Some(window), size, 1, 1);
+        sync(Mode::Video, Phase::Buffering, Some(window), size, 1, 1);
+        sync(Mode::Audio, Phase::Playing, Some(window), size, 1, 0);
+        sync(Mode::Live { audio_only: false }, Phase::Playing, Some(window), size, 1, 1);
+        sync(Mode::Live { audio_only: true }, Phase::Playing, Some(window), size, 1, 0);
+        sync(Mode::Video, Phase::Playing, None, size, 1, 0);
+        sync(Mode::Video, Phase::Playing, Some(window), size, 1, 1);
+        sync(Mode::Video, Phase::Paused, Some(window), size, 0, 0);
+        sync(Mode::Video, Phase::Playing, Some(window), size, 1, 1);
+        sync(Mode::Video, Phase::Ended, Some(window), size, 0, 0);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn live_theater_is_available_without_enabling_vod_commands() {
@@ -828,7 +848,7 @@ mod tests {
             mode: Mode::Video,
             shared: session.clone(),
             suspended: None,
-            idle_sleep_inhibition: None,
+            idle_sleep_inhibition: IdleSleepInhibition::default(),
             online: None,
             _commands: Task::ready(()),
         };

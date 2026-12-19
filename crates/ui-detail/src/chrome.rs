@@ -291,6 +291,47 @@ impl DetailView {
         !self.media.audio_only && self.playback_kind().supports_danmaku_controls()
     }
 
+    pub(super) fn dismiss_episode_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media.audio_only {
+            window.dispatch_action(Box::new(Cancel), cx);
+        } else {
+            self.close_control_panel();
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn episode_picker_body(
+        &self,
+        tab: super::episodes::SidebarTab,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let scroll = window.use_keyed_state(("episode-picker-scroll", cx.entity_id()), cx, |_, _| {
+            let handle = gpui_kit::UniformListScrollHandle::new();
+            self.reveal_playing_episode(Some(&handle));
+            handle
+        });
+        let layout = super::episodes::EpisodeListLayout::Popover(scroll.read(cx));
+        div()
+            .flex()
+            .flex_col()
+            .h(px(height))
+            .children(self.audio_queue_controls(cx))
+            .children(self.player_episode_list(tab, layout, cx))
+    }
+
+    pub fn audio_episode_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (tab, _) = self.player_sidebar_episode_tab()?;
+        let height = (f32::from(window.viewport_size().height) - 112.).clamp(100., 320.);
+        Some(self.episode_picker_body(tab, height, window, cx))
+    }
+
+    pub fn episode_sidebar_visible(&self, cx: &App) -> bool {
+        self.surface == super::PlaybackSurface::Page && self.has_sidebar_column(cx)
+    }
+
     fn episode_picker(
         &self,
         controls: &ControlStrip,
@@ -313,18 +354,12 @@ impl DetailView {
             );
         }
         let content = (self.control_menu.active() == Some(ControlPanel::Episodes)).then(|| {
-            let scroll =
-                window.use_keyed_state(("episode-picker-scroll", cx.entity_id()), cx, |_, _| {
-                    let handle = gpui_kit::UniformListScrollHandle::new();
-                    self.reveal_playing_episode(Some(&handle));
-                    handle
-                });
-            let layout = super::episodes::EpisodeListLayout::Popover(scroll.read(cx));
-            div()
-                .flex()
-                .flex_col()
-                .h(px((controls.stage_height - player::VOD_STRIP - 32.).clamp(100., 320.)))
-                .children(self.player_episode_list(tab, layout, cx))
+            self.episode_picker_body(
+                tab,
+                (controls.stage_height - player::VOD_STRIP - 32.).clamp(100., 320.),
+                window,
+                cx,
+            )
         });
         Some(
             self.control_popover(

@@ -1485,16 +1485,18 @@ impl DetailView {
     ) -> media_core::playback::Options {
         let mut output = self.media_prefs.output(false, self.super_resolution(cx));
         output.volume = self.player_volume();
+        let mode = media_core::playback::Mode::vod(self.media.audio_only);
+        let mode_switch = matches!(
+            &self.playback,
+            Playback::Active { media_track, .. } if media_track.mode() != mode
+        );
         media_core::playback::Options {
             start,
-            mode: if self.media.audio_only {
-                media_core::playback::Mode::Audio
-            } else {
-                media_core::playback::Mode::Video
-            },
+            mode,
             video: self.video_options(),
             output,
             target: window.video_target(),
+            mode_switch,
             startup_trace: self.startup_trace,
         }
     }
@@ -1547,7 +1549,9 @@ impl DetailView {
         self.release_segment_effects();
         self.watched.start(start);
         self.hold_frame(window, cx);
-        self.playback = Playback::Idle;
+        if !options.mode_switch {
+            self.playback = Playback::Idle;
+        }
         let online = matches!(source, Source::Online(_));
         self.playback = match playback_backend(cx).start(
             source,
@@ -2014,7 +2018,7 @@ impl DetailView {
             sample.record(&update);
         }
         let mut first_frame = false;
-        if let Some(frame) = update.frame {
+        if let Some(frame) = update.frame.filter(|_| !self.media.audio_only) {
             first_frame = self.frame.read(cx).current.is_none();
             if first_frame {
                 self.clear_history_poster(Some(window), cx);

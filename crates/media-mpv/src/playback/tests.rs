@@ -78,7 +78,7 @@ fn fade_changes_only_gain_and_delays_pause_until_silent() {
     mpv.set_property("volume", 61_f64).unwrap();
 
     let mut pause = PlaybackPause::default();
-    pause.begin_fade(&mpv, -4.);
+    pause.begin_fade(&mpv, -4., false);
     let gain = || mpv.get_property::<f64>("volume-gain").unwrap();
     assert!(gain() <= -90.);
     assert!(pause.tick(&mpv, false).unwrap().is_none());
@@ -504,6 +504,7 @@ pub(super) fn video_options(paused: bool) -> Options {
         target: Some(media_core::playback::Target::CoreVideo),
         #[cfg(not(target_os = "macos"))]
         target: None,
+        mode_switch: false,
         startup_trace: None,
     }
 }
@@ -906,4 +907,96 @@ fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
         Some(Command::Replay { revision: 6 })
     ));
     assert!(queue.deadline().is_none());
+}
+
+#[test]
+fn paused_file_switches_tracks_without_replacing_the_player() {
+    let mut file = tempfile::Builder::new().suffix(".avi").tempfile().unwrap();
+    file.write_all(include_bytes!("tests/mpeg4.avi")).unwrap();
+    let backend = MpvBackend::default();
+    let (player, mut updates) = start(&backend, file.path(), true);
+    let first = next_matching(&mut updates, |u| u.frame.is_some()).status.unwrap();
+    let levels = player.output_gate().subscribe_levels();
+    for _ in 0..2 {
+        assert!(player.switch_audio_only(true));
+        next_matching(&mut updates, |u| {
+            u.status
+                .as_ref()
+                .is_some_and(|s| s.info.as_ref().is_some_and(|i| i.video.is_none()))
+        });
+        complete(levels.recv(), Instant::now() + Duration::from_secs(2)).unwrap();
+        assert!(player.switch_audio_only(false));
+        next_matching(&mut updates, |u| {
+            if let Some(s) = &u.status {
+                assert!(s.phase == Phase::Paused);
+                assert!((s.position - first.position).abs() < 0.05);
+            }
+            u.frame.is_some()
+        });
+        let _ = levels.try_recv();
+        thread::sleep(Duration::from_millis(100));
+        assert!(levels.is_empty());
+    }
+    for audio in [true, false, true, false] {
+        assert!(player.switch_audio_only(audio));
+    }
+    next_matching(&mut updates, |u| u.frame.is_some());
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
+#[test]
+fn switching_modes_starts_at_compensated_gain_and_preserves_mute_and_rate() {
+    let mpv = cached_player(false);
+    mpv.set_property("mute", true).unwrap();
+    mpv.set_property("speed", 1.25f64).unwrap();
+    let mut pause = PlaybackPause::new(&mpv, false, None);
+    pause.begin_fade(&mpv, -3., true);
+    assert!(pause.tick(&mpv, true).unwrap().is_none());
+    assert_eq!(mpv.get_property::<f64>("volume-gain").unwrap(), -3.);
+    assert!(read_flag(&mpv, "mute").unwrap());
+    assert_eq!(mpv.get_property::<f64>("speed").unwrap(), 1.25);
+}
+
+#[test]
+fn playing_file_keeps_its_clock_and_output_during_track_switches() {
+    let mut file = tempfile::Builder::new().suffix(".avi").tempfile().unwrap();
+    file.write_all(include_bytes!("tests/mpeg4.avi")).unwrap();
+    let backend = MpvBackend::default();
+    let mut options = video_options(false);
+    options.video.rate = 25;
+    options.output.volume.level = 35;
+    let (player, mut updates) = backend
+        .start(Source::File(file.path().to_owned()), String::new(), options, "test")
+        .unwrap();
+    next_matching(&mut updates, |u| u.frame.is_some());
+    for _ in 0..2 {
+        assert!(player.switch_audio_only(true));
+        let status = next_matching(&mut updates, |u| {
+            u.status
+                .as_ref()
+                .is_some_and(|s| s.info.as_ref().is_some_and(|i| i.audio.is_some() && i.video.is_none()))
+        })
+        .status
+        .unwrap();
+        let audio = next_matching(&mut updates, |u| {
+            assert!(u.frame.is_none());
+            u.status.as_ref().is_some_and(|s| s.position > status.position)
+        })
+        .status
+        .unwrap();
+        assert_eq!(audio.speed, 0.25);
+        assert_eq!(audio.volume, Some(35));
+        assert!(player.switch_audio_only(false));
+        next_matching(&mut updates, |u| {
+            if let Some(s) = &u.status {
+                assert!(s.position + 0.05 >= audio.position);
+                assert_eq!(s.speed, 0.25);
+                assert_eq!(s.volume, Some(35));
+            }
+            u.frame.is_some()
+        });
+    }
+    drop(player);
+    backend.wait_for_stopped_players();
 }

@@ -13,7 +13,8 @@ use gpui_kit::{
     Window,
     component::{
         Disableable, Icon,
-        button::Button,
+        button::{Button, ButtonVariants},
+        Sizable,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -1199,6 +1200,16 @@ impl DetailView {
             })
     }
 
+    pub(super) fn audio_episode_label(&self) -> Option<&'static str> {
+        let (tab, label) = self.player_sidebar_episode_tab()?;
+        Some(match tab {
+            SidebarTab::Episodes(EpisodeList::Playlist) => "播放列表",
+            SidebarTab::Episodes(EpisodeList::Parts) => "分 P",
+            SidebarTab::Season => "分集",
+            _ => label,
+        })
+    }
+
     pub(super) fn reveal_playing_episode(&self, popup: Option<&gpui_kit::UniformListScrollHandle>) {
         let (scroll, position) = match &self.mode {
             PlaybackMode::Season { playback, .. } => {
@@ -1927,38 +1938,102 @@ impl DetailView {
         cx.notify();
     }
 
-    pub fn queue_options(&self, cx: &Context<Self>) -> Div {
-        let policy = [
-            (EndBehavior::Advance, "顺序播放"),
-            (EndBehavior::RepeatCurrent, "单集循环"),
-            (EndBehavior::RepeatList, "列表循环"),
-            (EndBehavior::Stop, "播完暂停"),
-        ];
+    const POLICIES: [(EndBehavior, &'static str); 4] = [
+        (EndBehavior::Advance, "顺序播放"),
+        (EndBehavior::RepeatCurrent, "单集循环"),
+        (EndBehavior::RepeatList, "列表循环"),
+        (EndBehavior::Stop, "播完暂停"),
+    ];
+    const ORDERS: [(Order, &'static str); 3] = [
+        (Order::Forward, "正序"),
+        (Order::Reverse, "倒序"),
+        (Order::Shuffle, "随机"),
+    ];
+
+    fn select_policy(&mut self, behavior: EndBehavior, cx: &mut Context<Self>) {
+        self.repeat_current = None;
+        self.edit_options(cx, |options| options.end_behavior = Some(behavior));
+    }
+
+    pub(super) fn audio_queue_controls(&self, cx: &Context<Self>) -> Option<Div> {
+        if !self.media.audio_only {
+            return None;
+        }
+        self.player_sidebar_episode_tab()?;
+        let order = self.queue_order()?;
+        let behavior = self.queue_behavior(self.end_behavior());
+        let owner = cx.weak_entity();
+        let label = Self::ORDERS.iter().find(|(value, _)| *value == order)?.1;
+        let policy = Self::POLICIES
+            .iter()
+            .find(|(value, _)| *value == behavior)
+            .map_or("连播推荐", |item| item.1);
+        let button = Button::new("queue-settings")
+            .ghost()
+            .small()
+            .label(format!("{label} · {policy}"))
+            .tooltip("播放顺序与循环")
+            .dropdown_caret(true);
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_end()
+                .when_some(self.mode.cached(), |row, cache| {
+                    let count = cache.completed.len();
+                    row.children(cache.current_row().map(|index| {
+                        let position = playback_position(index, count, order) + 1;
+                        div()
+                            .flex_1()
+                            .pl_2()
+                            .text_xs()
+                            .font_features(ui::tabular_numbers())
+                            .child(format!("播放列表  {position}/{count}"))
+                    }))
+                })
+                .child(button.dropdown_menu_with_anchor(Anchor::BottomCenter, move |mut menu, _, _| {
+                    for (value, label) in Self::ORDERS {
+                        let owner = owner.clone();
+                        menu = menu.item(PopupMenuItem::new(label).checked(order == value).on_click(
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |view, cx| view.set_queue_order(value, cx));
+                            },
+                        ));
+                    }
+                    menu = menu.separator();
+                    for (value, label) in Self::POLICIES {
+                        let owner = owner.clone();
+                        menu = menu.item(PopupMenuItem::new(label).checked(behavior == value).on_click(
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |view, cx| view.select_policy(value, cx));
+                            },
+                        ));
+                    }
+                    menu
+                })),
+        )
+    }
+
+    pub(super) fn queue_options(&self, cx: &Context<Self>) -> Div {
         let selected = self.queue_behavior(self.end_behavior());
-        let options = self.option_row("播完后").children(policy.map(|(behavior, label)| {
-            ui::button(label, label, selected == behavior).on_click(cx.listener(
-                move |view, _, _, cx| {
-                    view.repeat_current = None;
-                    view.edit_options(cx, |options| options.end_behavior = Some(behavior));
-                },
-            ))
-        }));
+        let options = self
+            .option_row("播完后")
+            .children(Self::POLICIES.map(|(behavior, label)| {
+                ui::button(label, label, selected == behavior).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.select_policy(behavior, cx);
+                    },
+                ))
+            }));
         div().flex().flex_col().gap_2().child(options).children(
             self.queue_order()
                 .filter(|_| self.episode_step_available())
                 .map(|order| {
-                    self.option_row("播放顺序").children(
-                        [
-                            (Order::Forward, "正序"),
-                            (Order::Reverse, "倒序"),
-                            (Order::Shuffle, "随机"),
-                        ]
-                        .map(|(value, label)| {
-                            ui::button(label, label, order == value).on_click(
-                                cx.listener(move |view, _, _, cx| view.set_queue_order(value, cx)),
-                            )
-                        }),
-                    )
+                    self.option_row("播放顺序").children(Self::ORDERS.map(|(value, label)| {
+                        ui::button(label, label, order == value)
+                            .on_click(cx.listener(move |view, _, _, cx| view.set_queue_order(value, cx)))
+                    }))
                 }),
         )
     }
@@ -2212,9 +2287,7 @@ impl DetailView {
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |view, cx| {
                             if popup {
-                                view.close_control_panel();
-                                window.focus(&view.focus, cx);
-                                cx.notify();
+                                view.dismiss_episode_picker(window, cx);
                             }
                             queue.choose(view, index, window, cx);
                         });

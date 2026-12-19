@@ -343,6 +343,7 @@ impl Lightbox {
             video: Default::default(),
             output,
             target: window.video_target(),
+            mode_switch: false,
             startup_trace: None,
         };
         let backend = ui_core::services::playback_backend(cx);

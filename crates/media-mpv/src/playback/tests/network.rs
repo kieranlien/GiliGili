@@ -314,3 +314,74 @@ fn slow_seek_uses_backup_at_last_target_and_preserves_pause() {
         backend.wait_for_stopped_players();
     });
 }
+
+#[test]
+fn split_switches_preserve_worker_and_request_only_the_active_tracks() {
+    let backend = MpvBackend::default();
+    let mut position = Duration::from_secs(1);
+    let mut worker = None;
+    let mut previous = None;
+    serve(std::fs::read(video().path()).unwrap(), None, |vp, requests| {
+        serve(wave(), None, |ap, _| {
+            for mode in [Mode::Video, Mode::Audio, Mode::Video, Mode::Audio, Mode::Video] {
+                let video_count = requests.lock().unwrap().len();
+                let mut options = video_options(false);
+                options.mode = mode;
+                options.mode_switch = worker.is_some();
+                options.video.rate = 125;
+                options.output.volume.level = 45;
+                options.start.position = Some(position);
+                let audio = format!("http://127.0.0.1:{ap}/audio.wav");
+                let candidate = if mode == Mode::Video {
+                    MediaCandidate {
+                        url: format!("http://127.0.0.1:{vp}/video.y4m"),
+                        audio: Some(Arc::new(AudioCandidates { primary: audio, backups: vec![] })),
+                    }
+                } else {
+                    MediaCandidate { url: audio, audio: None }
+                };
+                let media = Media {
+                    candidates: vec![candidate],
+                    volume: Some(TrackVolume {
+                        measured_i: -15.,
+                        measured_tp: -1.,
+                        target_i: -18.,
+                        target_tp: -1.,
+                    }),
+                    referer: REFERER.into(),
+                };
+                let (player, mut updates) = backend
+                    .start(Source::Online(media), String::new(), options, AGENT)
+                    .unwrap();
+                drop(previous.take());
+                let id = backend.session.worker_id().unwrap();
+                assert_eq!(id, *worker.get_or_insert(id));
+                assert!(!player.switch_audio_only(mode == Mode::Video));
+                let levels = player.output_gate().subscribe_levels();
+                let mut picture = false;
+                loop {
+                    let u = next_matching(&mut updates, |_| true);
+                    picture |= u.frame.is_some();
+                    if let Some(s) = u.status
+                        && s.phase == Phase::Playing
+                    {
+                        assert_eq!(s.volume, Some(45));
+                        assert_eq!(s.speed, 1.25);
+                        assert!(s.position + 0.12 >= position.as_secs_f64());
+                        if s.position > position.as_secs_f64() + 0.22 {
+                            assert!(s.position < position.as_secs_f64() + 1.);
+                            position = Duration::from_secs_f64(s.position);
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(picture, mode == Mode::Video);
+                assert_eq!(levels.is_empty(), mode == Mode::Video);
+                assert_eq!(requests.lock().unwrap().len() > video_count, mode == Mode::Video);
+                previous = Some((player, updates));
+            }
+        });
+    });
+    drop(previous);
+    backend.wait_for_stopped_players();
+}

@@ -580,6 +580,7 @@ impl LiveView {
             _ => return None,
         };
         Some(BackgroundAudio {
+            episode_label: None,
             rate: None,
             volume: self.player_volume().level,
             timeline: None,
@@ -881,6 +882,7 @@ impl LiveView {
             video: VideoOptions::default(),
             output,
             target: window.video_target(),
+            mode_switch: false,
             startup_trace: None,
         };
         let mode = options.mode;

@@ -44,6 +44,7 @@ const RENDER_RETRY: Duration = Duration::from_millis(2);
 const VIDEO_RENDER_LEAD: Duration = Duration::from_millis(30);
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
 const POSITION_SLACK: Duration = Duration::from_millis(32);
+const VIDEO_RESTORE_TIMEOUT: Duration = Duration::from_millis(250);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const BACKWARD_CACHE_MIB: u16 = 8;
 const PREVIEW_READ_AHEAD: Duration = Duration::from_secs(3);
@@ -115,7 +116,7 @@ impl WorkerConfig {
         if self.target.is_some() {
             return false;
         }
-        self.mode == Mode::Video && !self.preview
+        matches!(self.mode, Mode::Video | Mode::Audio) && !self.preview
     }
 
     fn compatible(&self, other: &Self) -> bool {
@@ -143,6 +144,7 @@ impl WorkerConfig {
 struct MpvPlayer {
     reporter: Arc<Reporter>,
     commands: mpsc::Sender<Command>,
+    can_switch: bool,
     allow_interpolation: bool,
     gate: OutputGate,
     viewport: Cell<[u32; 2]>,
@@ -243,9 +245,16 @@ impl PlaybackPause {
         }
     }
 
-    fn begin_fade(&mut self, mpv: &Mpv, gain: f64) {
-        if mpv.set_property("volume-gain", -96_f64).is_ok() {
-            self.fade = Some(GainFade { gain, level: 0., last: None });
+    fn begin_fade(&mut self, mpv: &Mpv, gain: f64, seamless: bool) {
+        if mpv
+            .set_property("volume-gain", if seamless { gain } else { -96. })
+            .is_ok()
+        {
+            self.fade = Some(GainFade {
+                gain,
+                level: if seamless { 1. } else { 0. },
+                last: None,
+            });
         }
     }
 
@@ -411,6 +420,13 @@ impl MpvBackend {
             preview,
             ..WorkerConfig::online(&options, user_agent)
         };
+        let can_switch = !preview
+            && options.mode == Mode::Video
+            && match &media {
+                Source::File(_) => true,
+                Source::Local(local) => matches!(local.tracks, LocalTracks::Video { audio: None, .. }),
+                Source::Online(media) => media.candidates.iter().all(|c| c.audio.is_none()),
+            };
         let worker = slot.dispatch(
             config,
             Some(Job {
@@ -432,6 +448,7 @@ impl MpvBackend {
             Box::new(MpvPlayer {
                 reporter,
                 commands,
+                can_switch,
                 allow_interpolation,
                 gate,
                 viewport: Cell::default(),
@@ -495,7 +512,24 @@ impl Backend for MpvBackend {
     }
 }
 
+impl MpvPlayer {
+    fn enqueue(&self, command: Command) -> bool {
+        if matches!(command, Command::SetAudioOnly(_)) && (!self.can_switch || !self.is_running())
+            || matches!(command, Command::SetInterpolation(_)) && !self.allow_interpolation
+            || self.commands.send(command).is_err()
+        {
+            return false;
+        }
+        self.worker.unpark();
+        true
+    }
+}
+
 impl Player for MpvPlayer {
+    fn switch_audio_only(&self, enabled: bool) -> bool {
+        self.enqueue(Command::SetAudioOnly(enabled))
+    }
+
     fn is_running(&self) -> bool {
         self.session.is_running(&self.reporter)
     }
@@ -505,12 +539,7 @@ impl Player for MpvPlayer {
     }
 
     fn send(&self, command: Command) {
-        if !self.allow_interpolation && matches!(command, Command::SetInterpolation(_)) {
-            return;
-        }
-        if self.commands.send(command).is_ok() {
-            self.worker.unpark();
-        }
+        self.enqueue(command);
     }
 
     fn resize(&self, width: f32, height: f32, scale: f32) {
@@ -542,7 +571,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::WorkerStarted);
     }
-    let audio_only = matches!(mode, Mode::Audio | Mode::Live { audio_only: true });
+    let audio_only = mode.audio_only();
     let live = matches!(mode, Mode::Live { .. });
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::MpvConfigStarted);
@@ -558,7 +587,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             init.set_option("ao", "pcm")?;
             init.set_option("ao-pcm-file", path.to_string_lossy().as_ref())?;
         }
-        if audio_only {
+        if live && audio_only {
             init.set_option("vid", "no")?;
         } else {
             init.set_property("vo", "libmpv")?;
@@ -634,7 +663,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         init.set_property("user-agent", user_agent)?;
         init.set_option("volume-max", f64::from(output.volume.limit))?;
         init.set_property("video-sync", "audio")?;
-        if !audio_only {
+        if !live || !audio_only {
             let lead = VIDEO_RENDER_LEAD;
             #[cfg(target_os = "macos")]
             let lead = if matches!(target, Some(Target::CoreVideo))
@@ -688,16 +717,32 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         .then(|| Renderer::new(&mpv, output.hardware, output.super_resolution, target.as_ref()))
         .transpose()
         .map_err(|error| format!("无法初始化视频画面（{error}）。"))?;
-    if let Some(renderer) = &mut renderer {
-        renderer.set_wake(Some(wake.clone()));
-    }
     if renderer.is_some()
         && let Some(trace) = startup_trace
     {
         trace.mark(StartupStage::RendererReady);
     }
 
-    while let Some(mut job) = slot.next() {
+    let mut replacement = None;
+    while let Some(mut job) = replacement.take().or_else(|| slot.next()) {
+        let audio_only = job.options.mode.audio_only();
+        if !live {
+            mpv.set_property("vid", if audio_only { "no" } else { "auto" })
+                .map_err(|e| e.to_string())?;
+        }
+        if !audio_only && renderer.is_none() {
+            renderer = Some(Renderer::new(
+                &mpv,
+                output.hardware,
+                output.super_resolution,
+                target.as_ref(),
+            )?);
+        }
+        let mut inactive = None;
+        let renderer = if audio_only { &mut inactive } else { &mut renderer };
+        if let Some(render) = renderer.as_mut() {
+            render.set_wake(Some(wake.clone()));
+        }
         let reporter = job.reporter.clone();
         let relay = match (&mut job.media, job.relay) {
             (Source::Online(media), Some(start)) => start(media).inspect(|relay| {
@@ -705,7 +750,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             }),
             _ => None,
         };
-        let result = play(&mpv, &mut renderer, &wake, job, relay.as_deref(), gain);
+        let result = play(&mpv, renderer, &wake, job, relay.as_deref(), gain);
         if let Err(message) = result {
             let video_routes_exhausted = !audio_only && relay.as_ref().is_some_and(|r| r.exhausted());
             reporter.publish(
@@ -721,8 +766,12 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         if !reusable {
             break;
         }
-        mpv.command("stop", &[]).map_err(|error| error.to_string())?;
-        if let Some(renderer) = &mut renderer {
+        replacement = slot.take_mode_switch();
+        if replacement.is_none() {
+            mpv.command("stop", &[]).map_err(|error| error.to_string())?;
+        }
+        if let Some(renderer) = renderer {
+            renderer.set_wake(None);
             renderer.trim();
             renderer.advance_frame()?;
         }
@@ -755,6 +804,9 @@ fn play<'a>(
         Source::Online(media) => (media.candidates, Some(media.referer)),
         Source::Local(media) => {
             let (url, audio) = match media.tracks {
+                LocalTracks::Video { audio: Some(path), .. } if options.mode == Mode::Audio => {
+                    (local_path(&path)?.to_owned(), None)
+                }
                 LocalTracks::Video { parts, audio } => {
                     let audio = audio.as_deref().map(local_path).transpose()?.map(|primary| {
                         Arc::new(AudioCandidates { primary: primary.to_owned(), backups: Vec::new() })
@@ -813,10 +865,11 @@ fn play<'a>(
             pacer: FramePacer::default(),
         },
         pause: PlaybackPause::new(mpv, start.paused, initial_read_ahead),
-        meter: matches!(options.mode, Mode::Audio | Mode::Live { audio_only: true })
-            .then(AudioMeter::default),
+        meter: options.mode.audio_only().then(AudioMeter::default),
     };
-    playback.pause.begin_fade(mpv, gain);
+    playback
+        .pause
+        .begin_fade(mpv, gain, options.mode_switch && !start.paused);
     let mut exhausted_audio = Vec::new();
     let mut candidates = candidates.into_iter().peekable();
     let video = renderer.is_some();
@@ -840,7 +893,9 @@ fn play<'a>(
             if let Some(trace) = playback.startup_trace {
                 trace.mark(StartupStage::CandidateStarted);
             }
-            position = stream.reopen(candidate.audio.is_some() || !video).or(position);
+            position = stream
+                .reopen(candidate.audio.is_some() || playback.meter.is_some())
+                .or(position);
             reporter.begin_attempt();
             let result = play_url(&mut playback, renderer, wake, &candidate, position, &mut stream);
             if (reporter.is_closed() || result.is_err())
@@ -1032,6 +1087,12 @@ struct Playback<'a> {
     meter: Option<AudioMeter>,
 }
 
+impl Drop for Playback<'_> {
+    fn drop(&mut self) {
+        self.detach_meter();
+    }
+}
+
 #[derive(Default)]
 struct FrameQueue {
     pending: Option<Frame>,
@@ -1118,6 +1179,12 @@ impl Playback<'_> {
         Ok(command)
     }
 
+    fn detach_meter(&mut self) {
+        if self.meter.take().is_some_and(|meter| meter.next.is_some()) {
+            let _ = self.mpv.command("af", &["remove", "@gili-level"]);
+        }
+    }
+
     fn desired_mute(&self) -> bool {
         self.segment_muted || self.gate.muted()
     }
@@ -1155,6 +1222,7 @@ impl Playback<'_> {
         let mut changes = Changes::default();
         let mpv = self.mpv;
         match command {
+            Command::SetAudioOnly(_) => return Ok(changes),
             Command::SetDisplay(display) => {
                 self.geometry.pacer.set_display(display);
                 if let Some(output) = &mut frames.scheduled {
@@ -1298,7 +1366,7 @@ fn play_url(
     playback.update_mute().map_err(stream_error)?;
     playback
         .pause
-        .set_startup_hold(mpv, renderer.is_some())
+        .set_startup_hold(mpv, renderer.is_some() && playback.meter.is_none())
         .map_err(stream_error)?;
     let started = Instant::now();
     playback.interpolation.reset();
@@ -1323,6 +1391,7 @@ fn play_url(
     if let Some(renderer) = renderer {
         renderer.super_resolution.invalidate();
     }
+    let mut restore_deadline = None;
     let mut video_visible = true;
     playback.geometry.pacer.reset();
     while !reporter.is_closed() {
@@ -1331,7 +1400,9 @@ fn play_url(
         let deadline = if playback.pause.is_suspended() {
             None
         } else {
-            let poll = if !stream.ready() {
+            let poll = if restore_deadline.is_some() {
+                restore_deadline
+            } else if !stream.ready() {
                 Some((Instant::now() + POSITION_INTERVAL).min(started + START_TIMEOUT))
             } else if !running {
                 None
@@ -1385,6 +1456,38 @@ fn play_url(
             relay.cancel_pending();
             return Ok(PlayOutcome::Retarget);
         }
+        if let Ok(Some(Command::SetAudioOnly(audio))) = command {
+            if playback.meter.is_some() != audio
+                && let Some(render) = renderer.as_mut()
+            {
+                playback.discard_frames(&mut frames, &mut measurements);
+                if audio {
+                    mpv.set_property("vid", "no").map_err(stream_error)?;
+                    restore_deadline = None;
+                    display_size = None;
+                    render.set_wake(None);
+                    render.trim();
+                    playback.interpolation.update(None, status.speed, false, &status.stats);
+                    playback.meter = Some(AudioMeter::default());
+                } else {
+                    playback.detach_meter();
+                    restore_deadline = Some(Instant::now() + VIDEO_RESTORE_TIMEOUT);
+                    render.set_wake(Some(wake.clone()));
+                    mpv.set_property("vid", "auto").map_err(stream_error)?;
+                }
+                stream.set_frame_required(!audio);
+                info = None;
+                next_status = Instant::now();
+                wake.request_events();
+            }
+            continue;
+        }
+        let mut inactive = None;
+        let renderer = if playback.meter.is_some() {
+            &mut inactive
+        } else {
+            &mut *renderer
+        };
         let Changes { status: mut status_changed, mut redraw } = match command {
             Ok(Some(command)) => playback
                 .control(command, renderer, stream, &mut frames, &mut measurements, &status.phase)
@@ -1483,6 +1586,18 @@ fn play_url(
             status_changed = true;
         }
         let now = Instant::now();
+        if let Some(deadline) = restore_deadline
+            && let Some(render) = renderer.as_mut()
+        {
+            if render.advance_frame().map_err(PlayFailure::Render)? {
+                render.redraw();
+            } else if now < deadline && active && stream.ready() {
+                continue;
+            }
+            restore_deadline = None;
+            status_changed = true;
+            redraw = true;
+        }
         let seek_due = active
             && playback.recover_stalls
             && playback.seeks.latest.is_none()

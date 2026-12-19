@@ -31,17 +31,21 @@ pub(crate) enum AudioPanel {
     Quality,
     Timer,
     Badge,
-    Queue,
+    Episodes,
     Stats,
 }
 
 impl AudioPanel {
     fn trigger(self) -> Self {
         match self {
-            Self::Volume | Self::Badge | Self::Speed => self,
+            Self::Volume | Self::Badge | Self::Speed | Self::Episodes => self,
             _ => Self::Tools,
         }
     }
+}
+
+fn episode_trigger(label: Option<&'static str>, sidebar: bool) -> Option<&'static str> {
+    label.filter(|_| !sidebar)
 }
 
 struct BarLayout {
@@ -49,11 +53,15 @@ struct BarLayout {
     show_time: bool,
     cover: bool,
     title_width: f32,
+    controls: f32,
 }
 
 impl BarLayout {
-    fn new(width: f32, scale: f32, badge: bool, artwork: bool, speed: bool) -> Self {
-        let controls = 142. + if speed { 52. } else { 0. } + if badge { 94. * scale } else { 0. };
+    fn new(width: f32, scale: f32, badge: bool, artwork: bool, speed: bool, episodes: bool) -> Self {
+        let controls = 142.
+            + if episodes { 46. } else { 0. }
+            + if speed { 52. } else { 0. }
+            + if badge { 94. * scale } else { 0. };
         let available = width - 2. * controls;
         let compact = available < 410. * scale;
         let show_time = available >= 192. * scale;
@@ -67,7 +75,7 @@ impl BarLayout {
         let center = available - 2. * time * scale;
         let cover = artwork && center >= 180.;
         let title_width = (center - 40. - if cover { 38. } else { 0. }).clamp(32., 400.);
-        Self { compact, show_time, cover, title_width }
+        Self { compact, show_time, cover, title_width, controls }
     }
 }
 
@@ -188,6 +196,7 @@ impl MainView {
         &self,
         route: &Route,
         panel: AudioPanel,
+        window: &mut Window,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<Div> {
@@ -198,6 +207,7 @@ impl MainView {
             Stats => player::statistics::WIDTH,
             Tools => 204.,
             Speed => 236.,
+            Episodes => 340.,
             _ => 300.,
         };
         let item = |cx: &Context<Self>, id, label: &'static str, name: &'static str, kind| {
@@ -225,8 +235,7 @@ impl MainView {
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |view, cx| view.toggle_repeat(cx))
                             }),
-                        )
-                        .child(item(cx, "audio-order", "播放顺序与循环", "list-video", Queue));
+                        );
                 } else {
                     menu = menu
                         .child(item(cx, "audio-lines", "音频线路", "sound-high", Quality))
@@ -245,7 +254,7 @@ impl MainView {
                         .audio_quality_panel(cx)
                         .unwrap_or_else(|| div().child("音质随原始音轨")),
                     Speed => view.speed_options(cx),
-                    Queue => view.queue_options(cx),
+                    Episodes => view.audio_episode_picker(window, cx).unwrap_or_else(div),
                     Stats => view.audio_statistics(),
                     _ => div(),
                 }),
@@ -281,6 +290,10 @@ impl MainView {
     ) -> Option<gpui_kit::Stateful<Div>> {
         use AudioPanel::*;
         let route = self.playback_route()?;
+        let episodes = episode_trigger(
+            audio.episode_label,
+            matches!(route, Route::Detail { view, .. } if view.read(cx).episode_sidebar_visible(cx)),
+        );
         let (meter, cover) = match route {
             Route::Detail { view, .. } => (view.read(cx).audio_meter(), view.read(cx).audio_cover()),
             Route::Live { view, .. } => (view.read(cx).audio_meter(), view.read(cx).audio_cover()),
@@ -288,7 +301,7 @@ impl MainView {
         };
         let mut content = self
             .audio_panel
-            .map(|panel| self.audio_panel_content(route, panel, palette.player(), cx));
+            .map(|panel| self.audio_panel_content(route, panel, window, palette.player(), cx));
         let spectrum = player::spectrum(meter, palette.accent, window, cx);
         let mut popup = |id, button, kind| {
             let body = if self.audio_panel.map(AudioPanel::trigger) == Some(kind) {
@@ -346,8 +359,14 @@ impl MainView {
             });
         let badge = self.timer.read(cx).remaining_label();
         let scale = cx.global::<CurrentSettings>().0.scale();
-        let layout =
-            BarLayout::new(width, scale, badge.is_some(), cover.is_some(), audio.rate.is_some());
+        let layout = BarLayout::new(
+            width,
+            scale,
+            badge.is_some(),
+            cover.is_some(),
+            audio.rate.is_some(),
+            episodes.is_some(),
+        );
         let time = audio.timeline.map_or_else(
             || audio.status.to_owned(),
             |(elapsed, total, _)| {
@@ -400,10 +419,10 @@ impl MainView {
         let right =
             div()
                 .flex_1()
-                .min_w_0()
                 .flex()
                 .items_center()
                 .justify_end()
+                .min_w(px(layout.controls))
                 .gap_1()
                 .when(layout.show_time, |row| {
                     row.child(
@@ -425,6 +444,19 @@ impl MainView {
                             .icon(Icon::empty().path("iconoir/clock.svg").size(px(14.)))
                             .tooltip("定时关闭"),
                         Badge,
+                    ))
+                })
+                .when_some(episodes, |row, label| {
+                    row.child(popup(
+                        "audio-episodes",
+                        player::vod::text_button("episode-trigger", "选集", cx)
+                            .ghost()
+                            .text_color(rgb(palette.ink))
+                            .w(px(42.))
+                            .px_0()
+                            .accessibility_label("选集")
+                            .tooltip(label),
+                        Episodes,
                     ))
                 })
                 .when_some(audio.rate, |row, rate| {
@@ -514,17 +546,32 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use super::BarLayout;
+    use super::{BarLayout, episode_trigger};
+
+    #[test]
+    fn picker_requires_queue_without_visible_sidebar() {
+        assert_eq!(episode_trigger(None, false), None);
+        assert_eq!(episode_trigger(None, true), None);
+        assert_eq!(episode_trigger(Some("选集"), true), None);
+        assert_eq!(episode_trigger(Some("合集"), false), Some("合集"));
+    }
 
     #[test]
     fn title_reserves_space_for_meter_and_controls() {
-        let wide = BarLayout::new(1160., 1., false, true, true);
+        let wide = BarLayout::new(1160., 1., false, true, true, false);
         assert!(wide.cover && wide.show_time && !wide.compact);
         assert_eq!(wide.title_width, 400.);
-        let narrow = BarLayout::new(664., 1., true, true, true);
+        let narrow = BarLayout::new(664., 1., true, true, true, false);
         assert!(!narrow.show_time && narrow.compact && !narrow.cover);
         assert!(narrow.title_width + 40. <= 664. - 2. * (142. + 94. + 52.));
-        let plain = BarLayout::new(664., 1., false, false, true);
+        let plain = BarLayout::new(664., 1., false, false, true, false);
+        let queued = BarLayout::new(664., 1., false, true, true, true);
+        assert!(!queued.show_time && queued.compact);
+        assert!(queued.title_width + 40. + 38. <= 664. - 2. * (142. + 52. + 46.));
+        let timed = BarLayout::new(664., 1., true, true, true, true);
+        assert!(!timed.show_time && !timed.cover);
+        assert_eq!(timed.controls, queued.controls + 94.);
+        assert!(timed.title_width + 40. + timed.controls + 120. <= 664.);
         assert!(plain.show_time && !plain.cover);
         assert!(plain.title_width + 40. <= 664. - 2. * (142. + 52. + 60.));
     }

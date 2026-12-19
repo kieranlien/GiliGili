@@ -585,6 +585,7 @@ impl DetailView {
         } else if !in_column {
             return None;
         }
+        rail = rail.children(self.audio_queue_controls(cx));
         if in_column && has_related {
             rail = rail.children(self.sidebar_related(window, cx));
         }

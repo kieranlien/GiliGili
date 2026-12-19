@@ -131,6 +131,7 @@ impl DetailView {
     pub fn background_audio(&self) -> Option<BackgroundAudio> {
         let status = self.audio_status()?;
         Some(BackgroundAudio {
+            episode_label: self.audio_episode_label(),
             rate: Some(self.video_options().rate),
             volume: self.player_volume().level,
             timeline: match &self.playback {

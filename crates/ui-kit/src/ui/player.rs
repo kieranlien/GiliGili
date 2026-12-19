@@ -48,6 +48,7 @@ pub struct MiniPlayerContent {
 
 #[derive(PartialEq, Eq)]
 pub struct BackgroundAudio {
+    pub episode_label: Option<&'static str>,
     pub rate: Option<u16>,
     pub volume: u16,
     pub timeline: Option<(u64, u64, i32)>,
