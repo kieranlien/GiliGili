@@ -185,8 +185,7 @@ impl VideoCapabilities {
         use super::DynamicRange::*;
         let range = match (self.backend, hdr, self.range) {
             (FrameBackend::Pixels, _, _) | (_, HdrOutput::Off, _) => VideoRange::Sdr,
-            (FrameBackend::CoreVideo, _, Some(DolbyVision { .. })) => VideoRange::Pq,
-            (_, _, Some(Pq | Hdr10 | Hlg)) => VideoRange::Pq,
+            (_, _, Some(Pq | Hdr10 | Hlg | DolbyVision { .. })) => VideoRange::Pq,
             (_, HdrOutput::Expand, Some(Sdr)) => VideoRange::Expand,
             _ => VideoRange::Sdr,
         };
@@ -526,20 +525,18 @@ mod tests {
             assert_eq!(range(Some(Sdr), HdrOutput::Auto), VideoRange::Sdr);
             assert_eq!(range(Some(Sdr), HdrOutput::Expand), VideoRange::Expand);
             assert_eq!(range(None, HdrOutput::Expand), VideoRange::Sdr);
-            if backend == FrameBackend::CoreVideo {
-                let dv = Some(DolbyVision { profile: 8, level: Some(10) });
-                assert_eq!(range(dv, HdrOutput::Auto), VideoRange::Pq);
-                assert_eq!(range(dv, HdrOutput::Expand), VideoRange::Pq);
-                assert_eq!(range(dv, HdrOutput::Off), VideoRange::Sdr);
-            }
-            for source in [Pq, Hdr10, Hlg] {
+            for source in [Pq, Hdr10, Hlg, DolbyVision { profile: 8, level: Some(10) }] {
                 assert_eq!(range(Some(source), HdrOutput::Expand), VideoRange::Pq);
                 assert_eq!(range(Some(source), HdrOutput::Auto), VideoRange::Pq);
                 assert_eq!(range(Some(source), HdrOutput::Off), VideoRange::Sdr);
             }
         }
-        let fallback = VideoCapabilities { range: Some(Pq), ..Default::default() };
-        assert_eq!(fallback.presentation(HdrOutput::Expand, None).range, VideoRange::Sdr);
+        for source in [Pq, DolbyVision { profile: 8, level: None }] {
+            let fallback = VideoCapabilities { range: Some(source), ..Default::default() };
+            for hdr in [HdrOutput::Auto, HdrOutput::Expand] {
+                assert_eq!(fallback.presentation(hdr, None).range, VideoRange::Sdr);
+            }
+        }
     }
 
     #[test]

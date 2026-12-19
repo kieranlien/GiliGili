@@ -28,6 +28,42 @@ fn player() -> Mpv {
     mpv
 }
 
+#[test]
+fn dolby_vision_switches_mpv_targets_with_shared_hdr_output() {
+    use media_core::playback::DynamicRange::{DolbyVision, Sdr};
+    use video_frame::VideoRange;
+
+    let mpv = player();
+    let target = || {
+        ["target-prim", "target-trc", "target-peak"].map(|key| mpv.get_property::<String>(key).unwrap())
+    };
+    let default = target();
+    let dv = DolbyVision { profile: 8, level: Some(10) };
+    for backend in [FrameBackend::D3d11, FrameBackend::DmaBuf] {
+        let mut state = SuperResolutionState::new(SuperResolution::Off, true, false);
+        let mut output = |backend, source, hdr, supported, expected| {
+            state.caps.backend = backend;
+            state.caps.range = Some(source);
+            state.hdr = hdr;
+            state.prepare_output(&mpv, [1920, 1080], supported).unwrap();
+            assert_eq!(state.presentation.range, expected);
+            if expected == VideoRange::Pq {
+                assert_eq!(target(), ["bt.2020", "pq", "1000"]);
+            } else {
+                assert_eq!(target(), default);
+            }
+        };
+        output(backend, dv, HdrOutput::Auto, true, VideoRange::Pq);
+        output(backend, dv, HdrOutput::Off, true, VideoRange::Sdr);
+        output(backend, dv, HdrOutput::Expand, true, VideoRange::Pq);
+        output(backend, dv, HdrOutput::Auto, false, VideoRange::Sdr);
+        output(backend, dv, HdrOutput::Auto, true, VideoRange::Pq);
+        output(backend, Sdr, HdrOutput::Auto, true, VideoRange::Sdr);
+        output(backend, dv, HdrOutput::Auto, true, VideoRange::Pq);
+        output(FrameBackend::Pixels, dv, HdrOutput::Auto, true, VideoRange::Sdr);
+    }
+}
+
 fn clip(reference: &GrayImage, frames: usize) -> tempfile::NamedTempFile {
     let (w, h) = (reference.width() / 2, reference.height() / 2);
     let input = resize(reference, w, h, FilterType::Lanczos3);
