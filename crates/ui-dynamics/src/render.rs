@@ -226,7 +226,7 @@ impl Render for DynamicsView {
                     )
                 }
             })
-            .children(feed.then(|| self.feed_status(cx)).flatten())
+            .children(feed.then(|| self.feed_status(max_width, cx)).flatten())
             .into_any_element()
     }
 }
@@ -923,14 +923,17 @@ impl DynamicsView {
             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
     }
 
-    fn feed_status(&self, cx: &Context<Self>) -> Option<Div> {
+    fn feed_status(&self, width: gpui_kit::Pixels, cx: &Context<Self>) -> Option<Div> {
         let Body::Feed(feed) = &self.body else {
             return None;
         };
         let entry = &feed.active;
-        let status = div().flex().items_center().gap_2();
-        let status = if let Some(error) = &entry.refresh_error {
-            status
+        if let Some(error) = &entry.refresh_error {
+            let status = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .block_mouse_except_scroll()
                 .rounded_md()
                 .bg(self.palette.field_fill())
                 .border_1()
@@ -942,28 +945,23 @@ impl DynamicsView {
                         .ghost()
                         .label("重试")
                         .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
-                }))
-        } else if entry.has_new_page() && !entry.loading_head() {
-            status.child(
-                Button::new("dynamic-new-posts")
-                    .primary()
-                    .rounded_full()
-                    .label("有新动态")
-                    .on_click(cx.listener(|view, _, _, cx| view.accept_new_feed(cx))),
-            )
-        } else {
-            return None;
-        };
-        Some(
-            div()
-                .absolute()
-                .top_3()
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(status),
-        )
+                }));
+            return Some(
+                div()
+                    .absolute()
+                    .top_3()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(status),
+            );
+        }
+        (entry.has_new_page() && !entry.loading_head()).then(|| {
+            let action = ui::browse::scroll_button("dynamic-new-posts", IconName::ArrowUp, "有新动态")
+                .on_click(cx.listener(|view, _, _, cx| view.accept_new_feed(cx)));
+            ui::browse::scroll_actions(self.palette, width, None, action, cx)
+        })
     }
 
     fn compose_button(&self, topic: Option<Topic>, busy: bool, cx: &Context<Self>) -> Button {

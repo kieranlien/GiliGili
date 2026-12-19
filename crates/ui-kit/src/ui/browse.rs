@@ -1,8 +1,8 @@
 use std::cell::Cell;
 
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Axis, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce, Rgba,
-    ScrollHandle, SharedString, Stateful, Window,
+    AnimationExt, AnyElement, App, AvailableSpace, Axis, ClickEvent, Div, ElementId, Pixels, Rems,
+    RenderOnce, Rgba, ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -10,12 +10,12 @@ use gpui_kit::{
         button::{Button, ButtonCustomVariant, ButtonVariants},
         scroll::ScrollableMask,
     },
-    div,
+    canvas, div, point, size,
     prelude::*,
     px, rems, rgb, transparent_black,
 };
 
-use super::Palette;
+use super::{Palette, rem};
 
 const ROW_HEIGHT: Rems = rems(32. / 14.);
 pub const CONTROL_HEIGHT: Rems = rems(2.);
@@ -52,23 +52,56 @@ pub fn pagination_footer(palette: Palette) -> Div {
         .text_color(rgb(palette.muted))
 }
 
-pub fn scroll_actions(palette: Palette, refresh: Option<Button>, top: Button, cx: &App) -> AnyElement {
+pub fn scroll_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    scroll_control(id, icon)
+        .px(rem(11.))
+        .accessibility_label(label)
+        .child(label)
+}
+
+pub fn scroll_top_button(id: &'static str) -> Button {
+    scroll_control(id, IconName::ArrowUp)
+        .w(rem(32.))
+        .px_0()
+        .accessibility_label("回到顶部")
+        .tooltip("回到顶部")
+}
+
+fn scroll_control(id: &'static str, icon: IconName) -> Button {
+    Button::new(id)
+        .ghost()
+        .large()
+        .rounded_full()
+        .h(rem(32.))
+        .child(Icon::new(icon).size(rem(18.)))
+}
+
+pub fn scroll_actions(
+    palette: Palette,
+    content_width: Pixels,
+    leading: Option<Button>,
+    action: Button,
+    cx: &App,
+) -> Div {
     let capsule = div()
-        .absolute()
-        .right(rems(1.5))
-        .bottom(rems(1.5))
+        .debug_selector(|| "scroll-actions".into())
         .flex()
+        .flex_none()
         .items_center()
-        .gap_1()
-        .p_1()
+        .p(rem(3.))
         .rounded_full()
         .border_1()
         .border_color(palette.panel_border())
         .bg(rgb(palette.popover))
         .shadow_md()
-        .children(refresh)
-        .child(top);
-    if cx.reduce_motion() {
+        .block_mouse_except_scroll()
+        .when_some(leading, |capsule, button| {
+            capsule
+                .child(button)
+                .child(div().w(px(1.)).h(rem(18.)).mx(rem(2.)).bg(palette.panel_border()))
+        })
+        .child(action);
+    let mut capsule = if cx.reduce_motion() {
         capsule.into_any_element()
     } else {
         capsule
@@ -78,7 +111,33 @@ pub fn scroll_actions(palette: Palette, refresh: Option<Button>, top: Button, cx
                 |capsule, progress| capsule.opacity(progress),
             )
             .into_any_element()
-    }
+    };
+    div().absolute().inset_0().child(
+        canvas(
+            move |bounds, window, cx| {
+                let measured = capsule.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                let inset = rem(super::page::PAGE_INSET).to_pixels(window.rem_size());
+                let gutter = (bounds.size.width - content_width).max(px(0.)) / 2.;
+                let edge = bounds.right() - gutter;
+                let outside =
+                    edge + px(super::width::GRID_RAIL_OFFSET) + rem(8.).to_pixels(window.rem_size());
+                let x = if outside + measured.width + inset <= bounds.right() {
+                    outside
+                } else {
+                    (edge - inset - measured.width).max(bounds.left())
+                };
+                let y = (bounds.bottom() - inset - measured.height).max(bounds.top());
+                capsule.prepaint_at(point(x, y), window, cx);
+                capsule
+            },
+            |_, mut capsule, window, cx| capsule.paint(window, cx),
+        )
+        .size_full(),
+    )
 }
 
 pub fn section_divider(section: Div, palette: Palette) -> Div {
@@ -591,6 +650,102 @@ mod tests {
         Context, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, canvas, point,
     };
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn scroll_actions_follow_the_column_and_stay_inside_a_narrow_viewport() {
+        struct Page(Pixels);
+
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(crate::ui::BASE_REM_SIZE);
+                div().relative().w(self.0).h(px(240.)).child(scroll_actions(
+                    Palette::DARK,
+                    px(400.),
+                    Some(scroll_button("refresh", IconName::RefreshCw, "换一批")),
+                    scroll_top_button("top"),
+                    cx,
+                ))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (page, cx) = app.add_window_view(|_, _| Page(px(900.)));
+        cx.run_until_parked();
+        let wide = cx.debug_bounds("scroll-actions").unwrap();
+        assert!(wide.left() > px(650. + crate::ui::width::GRID_RAIL_OFFSET));
+        assert!(wide.right() <= px(876.));
+        for (width, right) in [(720., 536.), (400., 376.), (240., 216.)] {
+            page.update(cx, |page, cx| {
+                page.0 = px(width);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("scroll-actions").unwrap();
+            assert_eq!(bounds.right(), px(right));
+            assert_eq!(bounds.bottom(), px(216.));
+            assert!(bounds.left() >= px(0.));
+        }
+    }
+
+    #[test]
+    fn scroll_actions_keep_hover_and_clicks_off_the_content_below() {
+        #[derive(Default)]
+        struct Page {
+            hovered: bool,
+            opened: bool,
+            refreshed: bool,
+            scroll: ScrollHandle,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let content = div()
+                    .id("content")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_hover(cx.listener(|page, &hovered, _, _| page.hovered = hovered))
+                    .on_click(cx.listener(|page, _, _, _| page.opened = true))
+                    .child(div().h(px(600.)));
+                let action = scroll_button("refresh", IconName::ArrowUp, "有新动态")
+                    .on_click(cx.listener(|page, _, _, _| page.refreshed = true));
+                div()
+                    .relative()
+                    .w(px(320.))
+                    .h(px(240.))
+                    .child(content)
+                    .child(scroll_actions(Palette::DARK, px(320.), None, action, cx))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (page, cx) = app.add_window_view(|_, _| Page::default());
+        cx.run_until_parked();
+        let outside = point(px(20.), px(200.));
+        let inside = point(px(260.), px(200.));
+        cx.simulate_mouse_move(outside, None, Default::default());
+        page.update(cx, |page, _| assert!(page.hovered));
+        cx.simulate_mouse_move(inside, None, Default::default());
+        page.update(cx, |page, _| assert!(!page.hovered));
+        cx.simulate_click(inside, Default::default());
+        cx.simulate_event(ScrollEvent {
+            position: inside,
+            source: ScrollSource::Wheel,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        page.update(cx, |page, _| {
+            assert!(page.refreshed);
+            assert!(!page.opened);
+            assert!(page.scroll.offset().y < px(0.));
+        });
+        cx.simulate_click(outside, Default::default());
+        page.update(cx, |page, _| assert!(page.opened));
+    }
 
     #[test]
     fn only_standalone_strips_turn_vertical_wheel_input_into_horizontal_motion() {

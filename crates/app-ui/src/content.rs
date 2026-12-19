@@ -190,21 +190,25 @@ impl MainView {
             .when(show_actions, |content| {
                 content.child(ui::browse::scroll_actions(
                     palette,
+                    px(inner),
                     Some(
-                        ui::page::icon_button("refresh-recommendations", IconName::RefreshCw, "换一批")
-                            .label("换一批")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.refresh_home_tab(HomeTab::Recommend, cx)
-                            })),
+                        ui::browse::scroll_button(
+                            "refresh-recommendations",
+                            IconName::RefreshCw,
+                            "换一批",
+                        )
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.refresh_home_tab(HomeTab::Recommend, cx)),
+                        ),
                     ),
-                    ui::page::icon_button("feed-scroll-top", IconName::ArrowUp, "回到顶部").on_click(
-                        cx.listener(|view, _, _, cx| {
+                    ui::browse::scroll_top_button("feed-scroll-top").on_click(cx.listener(
+                        |view, _, _, cx| {
                             if let Some(page) = view.current_page() {
                                 page.reset_scroll();
                             }
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                     cx,
                 ))
             })

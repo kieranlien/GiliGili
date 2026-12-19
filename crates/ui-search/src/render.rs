@@ -140,8 +140,9 @@ impl Render for SearchView {
             .when(show_actions, |root| {
                 root.child(ui::browse::scroll_actions(
                     self.palette,
+                    width,
                     None,
-                    ui::page::icon_button("search-scroll-top", IconName::ArrowUp, "回到顶部")
+                    ui::browse::scroll_top_button("search-scroll-top")
                         .on_click(cx.listener(|view, _, _, cx| view.scroll_to_top(cx))),
                     cx,
                 ))

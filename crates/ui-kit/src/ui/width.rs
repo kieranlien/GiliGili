@@ -18,6 +18,7 @@ use super::{
 };
 
 pub const HIT_WIDTH: f32 = 12.;
+pub const GRID_RAIL_OFFSET: f32 = HIT_WIDTH + 20.;
 pub const MIN_READING_WIDTH: f32 = 440.;
 const SNAP_DISTANCE: f32 = 16.;
 const DRAG_THRESHOLD: f32 = 3.;

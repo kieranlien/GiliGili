@@ -7,14 +7,14 @@ use crate::{
         Palette,
         theme::SCROLLBAR_TRACK_WIDTH,
         width::{
-            WidthHost, WidthPane, WidthRails, WidthResize, WidthTarget, HIT_WIDTH, MIN_READING_WIDTH,
+            WidthHost, WidthPane, WidthRails, WidthResize, WidthTarget, GRID_RAIL_OFFSET, HIT_WIDTH,
+            MIN_READING_WIDTH,
         },
     },
 };
 use ui_dynamics::ReadingPage;
 use super::CardGrid;
 
-const RAIL_GAP: f32 = 20.;
 pub(crate) type BrowseResize = WidthResize<ResizeTarget>;
 type BrowsePane = WidthPane<ResizeTarget>;
 
@@ -141,7 +141,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Div {
         let gutter = pane.gutter(width);
-        let rail_offset = (gutter - HIT_WIDTH - RAIL_GAP).max(SCROLLBAR_TRACK_WIDTH);
+        let rail_offset = (gutter - GRID_RAIL_OFFSET).max(SCROLLBAR_TRACK_WIDTH);
         let preview = self.browse_resize.preview(pane);
         let dragging = preview.is_some();
 
