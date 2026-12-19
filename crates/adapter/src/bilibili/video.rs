@@ -156,18 +156,77 @@ impl VerificationSignal {
     }
 }
 
+const VIDEO_ACTION_QUERY: [(&str, &str); 2] = [
+    (
+        "x-bili-locale-json",
+        r#"{"c_locale":{"language":"zh","script":"Hans"},"always_translate":false}"#,
+    ),
+    (
+        "x-bili-device-req-json",
+        r#"{"platform":"web","device":"pc","spmid":"333.788","mobi_app":"web_cn"}"#,
+    ),
+];
+
+enum VideoAction {
+    Like(bool),
+    Coin { amount: CoinAmount, also_like: bool },
+    Triple,
+}
+
+impl VideoAction {
+    fn endpoint(&self) -> &'static str {
+        match self {
+            Self::Like(_) => "/x/web-interface/archive/like",
+            Self::Coin { .. } => "/x/web-interface/coin/add",
+            Self::Triple => "/x/web-interface/archive/like/triple",
+        }
+    }
+
+    fn form<'a>(&self, aid: &'a str) -> Vec<(&'static str, &'a str)> {
+        let mut fields = Vec::with_capacity(11);
+        fields.push(("aid", aid));
+        match self {
+            Self::Like(like) => fields.push(("like", if *like { "1" } else { "2" })),
+            Self::Coin { amount, also_like } => fields.extend([
+                (
+                    "multiply",
+                    match amount {
+                        CoinAmount::One => "1",
+                        CoinAmount::Two => "2",
+                    },
+                ),
+                ("select_like", if *also_like { "1" } else { "0" }),
+                ("cross_domain", "true"),
+            ]),
+            Self::Triple => {}
+        }
+        fields.extend([
+            ("from_spmid", ""),
+            ("spmid", "333.788.0.0"),
+            ("statistics", r#"{"appId":100,"platform":5}"#),
+            ("eab_x", "2"),
+            ("ramval", "0"),
+            ("source", "web_normal"),
+            ("ga", "1"),
+        ]);
+        fields
+    }
+}
+
 impl Api {
     fn post_video<T: DeserializeOwned>(
         &self,
-        endpoint: &str,
+        action: VideoAction,
         target: &VideoTarget,
         account: &VideoAccount<'_>,
-        fields: impl IntoIterator<Item = (&'static str, String)>,
     ) -> Result<Envelope<T>, RequestError> {
-        let fields = fields.into_iter().chain([("csrf", account.csrf()?.into())]);
+        let endpoint = action.endpoint();
+        let aid = target.aid.to_string();
+        let fields = action.form(&aid).into_iter().chain([("csrf", account.csrf()?)]);
         let response = self
             .transport
             .post(format!("{API}{endpoint}"))
+            .query_pairs(VIDEO_ACTION_QUERY)
             .header(header::COOKIE, account.cookie)
             .header(header::ORIGIN, "https://www.bilibili.com")
             .header(header::REFERER, format!("{SITE}video/{}/", target.bvid))
@@ -273,21 +332,9 @@ impl VideoActions for Api {
         match action {
             VoteAction::Like | VoteAction::Unlike => {
                 self.post_video::<serde::de::IgnoredAny>(
-                    "/x/web-interface/archive/like",
+                    VideoAction::Like(matches!(action, VoteAction::Like)),
                     target,
                     account,
-                    [
-                        ("aid", target.aid.to_string()),
-                        (
-                            "like",
-                            if matches!(action, VoteAction::Like) {
-                                "1"
-                            } else {
-                                "2"
-                            }
-                            .into(),
-                        ),
-                    ],
                 )?
                 .checked()?;
             }
@@ -313,16 +360,8 @@ impl VideoActions for Api {
             like: Option<bool>,
         }
 
-        let response = self.post_video::<Box<RawValue>>(
-            "/x/web-interface/coin/add",
-            target,
-            account,
-            [
-                ("aid", target.aid.to_string()),
-                ("multiply", amount.count().to_string()),
-                ("select_like", u8::from(also_like).to_string()),
-            ],
-        )?;
+        let response =
+            self.post_video::<Box<RawValue>>(VideoAction::Coin { amount, also_like }, target, account)?;
         match response.code {
             -104 => Err(RequestError::Unavailable("硬币余额不足。".into())),
             34005 => Err(RequestError::Unavailable("已达此视频的投币上限。".into())),
@@ -337,20 +376,7 @@ impl VideoActions for Api {
         target: &VideoTarget,
         account: &VideoAccount<'_>,
     ) -> Result<TripleOutcome, RequestError> {
-        let response = self.post_video::<WireTripleOutcome>(
-            "/x/web-interface/archive/like/triple",
-            target,
-            account,
-            [
-                ("aid", target.aid.to_string()),
-                ("eab_x", "2".into()),
-                ("ramval", "0".into()),
-                ("source", "web_normal".into()),
-                ("ga", "1".into()),
-                ("spmid", "333.788.0.0".into()),
-                ("statistics", r#"{"appId":100,"platform":5}"#.into()),
-            ],
-        )?;
+        let response = self.post_video::<WireTripleOutcome>(VideoAction::Triple, target, account)?;
         if response.code == -104 {
             return Err(RequestError::Unavailable("硬币余额不足。".into()));
         }
@@ -388,6 +414,39 @@ impl VideoActions for Api {
 mod tests {
     use super::{Envelope, VerificationSignal};
     use serde_json::value::RawValue;
+
+    #[test]
+    fn video_actions_share_context_but_keep_distinct_operations() {
+        use super::{CoinAmount, VideoAction};
+        for (action, like, coin) in [
+            (VideoAction::Like(true), Some("1"), None),
+            (VideoAction::Like(false), Some("2"), None),
+            (
+                VideoAction::Coin { amount: CoinAmount::One, also_like: false },
+                None,
+                Some(("1", "0")),
+            ),
+            (
+                VideoAction::Coin { amount: CoinAmount::Two, also_like: true },
+                None,
+                Some(("2", "1")),
+            ),
+            (VideoAction::Triple, None, None),
+        ] {
+            let fields = action.form("116223");
+            let form: std::collections::HashMap<_, _> = fields.iter().copied().collect();
+            assert_eq!(form.len(), fields.len());
+            assert_eq!(form["aid"], "116223");
+            assert_eq!(form.get("like").copied(), like);
+            assert_eq!(form.get("multiply").copied(), coin.map(|c| c.0));
+            assert_eq!(form.get("select_like").copied(), coin.map(|c| c.1));
+            assert_eq!(form.get("cross_domain").copied(), coin.map(|_| "true"));
+            assert_eq!(form["source"], "web_normal");
+            for key in ["from_spmid", "spmid", "statistics", "eab_x", "ramval", "ga"] {
+                assert!(form.contains_key(key), "missing {key}");
+            }
+        }
+    }
 
     #[test]
     fn projects_only_verification_from_video_rejections() {
