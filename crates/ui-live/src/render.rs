@@ -1,3 +1,4 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use gpui_kit::{
     App, ClickEvent, Context, Div, HoverListenerMode, KeyUpEvent, MouseButton, ObjectFit, Render,
     ScrollEvent, Stateful, Window,
@@ -304,11 +305,11 @@ impl LiveView {
             }))
             .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
                 if window.last_input_was_touch() && !view.controls_locked && event.standard_click() {
-                    if matches!(event,ClickEvent::Mouse(mouse) if mouse.up.click_count == 2) {
-                        view.toggle_pause(cx);
-                    } else {
-                        view.tap_controls(window, cx);
-                    }
+                    view.touch_tap(
+                        matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2),
+                        window,
+                        cx,
+                    );
                     return;
                 }
                 if !view.audio_only

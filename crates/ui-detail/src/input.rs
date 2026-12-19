@@ -1,3 +1,4 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
@@ -9,8 +10,7 @@ use media_core::playback::NORMAL_RATE;
 use ui_core::shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key};
 use ui_kit::ui::player::{
     input::{
-        TouchAction, ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed,
-        player_shortcuts_allowed,
+        TouchSeek, ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed, player_shortcuts_allowed,
     },
     volume::{STEP, VolumeAction},
 };
@@ -506,7 +506,7 @@ impl DetailView {
         self.held_key = HeldKey::Released;
         self.pending_stage_click.take();
         self.playback_scroll = PlaybackScroll::default();
-        self.overlay.touch_pan = Default::default();
+        self.overlay.cancel_pan();
         self.release_speed_hold(cx);
         self.cancel_triple_hold(cx);
     }
@@ -523,7 +523,7 @@ impl DetailView {
         }
         if event.source == ScrollSource::Touch {
             if !self.is_player_fullscreen(window) || self.interaction_waiting() {
-                self.overlay.touch_pan = Default::default();
+                self.overlay.cancel_pan();
                 return false;
             }
             let Playback::Active { status, progress, .. } = &self.playback else {
@@ -534,28 +534,17 @@ impl DetailView {
                 super::Progress::Seeking { position, .. } => position,
                 _ => status.position,
             });
-            match self.overlay.touch_pan.update(event, size, position) {
-                Some(TouchAction::Preview(position)) => {
+            match self.touch_scroll(event, size, position, self.media.audio_only, window, cx) {
+                Some(TouchSeek::Preview(position)) => {
                     self.player_hint(timestamp(position.clamp(0., duration)), window, cx);
                 }
-                Some(TouchAction::Seek(position)) => {
+                Some(TouchSeek::Commit(position)) => {
                     self.seek_to(position);
                     self.sync_progress(true, window, cx);
                     cx.notify();
                 }
-                Some(TouchAction::Brightness(delta)) => {
-                    if !self.media.audio_only {
-                        let hint = self.overlay.brightness.adjust(delta);
-                        self.player_hint(hint, window, cx);
-                    }
-                }
-                Some(TouchAction::Volume(delta)) => {
-                    self.on_volume_action(VolumeAction::Step(delta), window, cx);
-                    self.player_hint(format!("音量 {}%", self.player_volume().level), window, cx);
-                }
                 None => {}
             }
-            window.prevent_default();
             return true;
         }
         match self.playback_scroll.update(event, Instant::now(), size) {

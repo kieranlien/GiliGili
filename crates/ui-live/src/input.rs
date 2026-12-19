@@ -1,10 +1,11 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use gpui_kit::{App, Context, ScrollEvent, Window, component::WindowExt};
 
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::player::{
     danmaku_hint,
     frame::save_png,
-    input::{FullscreenMode, ScrollAction, TouchAction},
+    input::{FullscreenMode, ScrollAction},
     volume::{STEP, VolumeAction},
 };
 
@@ -64,8 +65,7 @@ impl LiveView {
     }
 
     pub fn player_hint(&mut self, text: impl Into<String>, window: &Window, cx: &mut Context<Self>) {
-        self.hint = ui_kit::ui::player::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
-        cx.notify();
+        self.show_hint(text, window, cx);
     }
 
     pub fn hide_overlay(&mut self, cx: &mut Context<Self>) {
@@ -269,23 +269,10 @@ impl LiveView {
         }
         if event.source == gpui_kit::ScrollSource::Touch {
             if !self.is_player_fullscreen(window) {
-                self.overlay.touch_pan = Default::default();
+                self.overlay.cancel_pan();
                 return false;
             }
-            match self.overlay.touch_pan.update(event, size, None) {
-                Some(TouchAction::Brightness(delta)) => {
-                    if !self.audio_only {
-                        let hint = self.overlay.brightness.adjust(delta);
-                        self.player_hint(hint, window, cx);
-                    }
-                }
-                Some(TouchAction::Volume(delta)) => {
-                    self.on_volume_action(VolumeAction::Step(delta), window, cx);
-                    self.player_hint(format!("音量 {}%", self.player_volume().level), window, cx);
-                }
-                _ => {}
-            }
-            window.prevent_default();
+            self.touch_scroll(event, size, None, self.audio_only, window, cx);
             return true;
         }
         if let Some(ScrollAction::Volume(delta)) = ScrollAction::from_event(event, size) {

@@ -49,7 +49,8 @@ use ui_kit::ui::{
 
 use self::{anchor::Anchor, chat::Chat, messages::Messages};
 pub use presentation::RoomStatus;
-use presentation::{ControlsOverlay, ExpandedChat};
+use presentation::ExpandedChat;
+use ui_kit::ui::player::overlay::ControlsOverlay;
 use related::RelatedRooms;
 pub use snapshot::{LiveSnapshot, LiveVisit};
 

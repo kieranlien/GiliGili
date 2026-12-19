@@ -1,3 +1,4 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use std::time::Duration;
 
 use gpui_kit::{Context, FocusHandle, Task, Window, WindowVisibility, prelude::*};
@@ -187,8 +188,7 @@ impl DetailView {
     }
 
     pub fn player_hint(&mut self, text: impl Into<String>, window: &Window, cx: &mut Context<Self>) {
-        self.hint = chrome::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
-        cx.notify();
+        self.show_hint(text, window, cx);
     }
 
     pub(super) fn begin_speed_hold(

@@ -1,3 +1,4 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -109,12 +110,10 @@ impl DetailView {
             && matches!(self.playback, Playback::Active { .. })
         {
             self.pending_stage_click.take();
-            if !double_click {
-                self.tap_controls(window, cx);
-            } else if let Some(direction) = direction {
+            if double_click && let Some(direction) = direction {
                 self.seek_stage(direction, cx);
             } else {
-                self.toggle(window, cx);
+                self.touch_tap(double_click, window, cx);
             }
             return;
         }

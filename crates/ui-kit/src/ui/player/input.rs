@@ -211,7 +211,7 @@ pub fn on_touch_drag_cancel(window: &mut Window, cancel: impl Fn(&mut Window, &m
 }
 
 #[derive(Default)]
-pub enum TouchPan {
+pub(super) enum TouchPan {
     #[default]
     Idle,
     Seek(f64),
@@ -220,10 +220,15 @@ pub enum TouchPan {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum TouchAction {
-    Brightness(f32),
+pub enum TouchSeek {
     Preview(f64),
-    Seek(f64),
+    Commit(f64),
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum TouchAction {
+    Brightness(f32),
+    Seek(TouchSeek),
     Volume(f32),
 }
 
@@ -266,11 +271,11 @@ impl TouchPan {
                 .then(|| TouchAction::Volume(-f32::from(delta.y) / height * 100.)),
             Self::Seek(target) => {
                 *target += f64::from(f32::from(delta.x) / width) * 90.;
-                Some(if ended {
-                    TouchAction::Seek(*target)
+                Some(TouchAction::Seek(if ended {
+                    TouchSeek::Commit(*target)
                 } else {
-                    TouchAction::Preview(*target)
-                })
+                    TouchSeek::Preview(*target)
+                }))
             }
         };
         if ended {
@@ -332,17 +337,32 @@ mod tests {
                 position,
             )
         };
-        assert_eq!(step(Started, 100., 0., 50., Some(10.)), Some(TouchAction::Preview(32.5)));
-        assert_eq!(step(Ended, 100., 0., 50., Some(11.)), Some(TouchAction::Seek(55.)));
+        assert_eq!(
+            step(Started, 100., 0., 50., Some(10.)),
+            Some(TouchAction::Seek(TouchSeek::Preview(32.5)))
+        );
+        assert_eq!(
+            step(Ended, 100., 0., 50., Some(11.)),
+            Some(TouchAction::Seek(TouchSeek::Commit(55.)))
+        );
         assert_eq!(step(Moved, 20., 0., 50., Some(12.)), None);
-        assert_eq!(step(Started, -100., 0., 50., Some(30.)), Some(TouchAction::Preview(7.5)));
+        assert_eq!(
+            step(Started, -100., 0., 50., Some(30.)),
+            Some(TouchAction::Seek(TouchSeek::Preview(7.5)))
+        );
         assert_eq!(step(Cancelled, 0., 0., 50., None), None);
         assert_eq!(step(Ended, 0., 0., 50., Some(30.)), None);
         assert_eq!(step(Started, 100., 0., 300., None), None);
-        assert_eq!(step(Started, 0., -50., 50., None), Some(TouchAction::Brightness(0.25)));
-        assert_eq!(step(Started, 0., -50., 300., None), Some(TouchAction::Volume(25.)));
-        assert_eq!(step(Ended, 0., 0., 300., None), None);
-        assert_eq!(step(Moved, 0., -50., 300., None), None);
+        for position in [None, Some(10.)] {
+            assert_eq!(step(Started, 0., -50., 50., position), Some(TouchAction::Brightness(0.25)));
+            assert_eq!(step(Moved, 0., 50., 300., position), Some(TouchAction::Brightness(-0.25)));
+            assert_eq!(step(Cancelled, 0., 0., 300., position), None);
+            assert_eq!(step(Moved, 0., -50., 300., position), None);
+            assert_eq!(step(Started, 0., -50., 300., position), Some(TouchAction::Volume(25.)));
+            assert_eq!(step(Moved, 0., 50., 50., position), Some(TouchAction::Volume(-25.)));
+            assert_eq!(step(Ended, 0., 0., 300., position), None);
+            assert_eq!(step(Moved, 0., -50., 300., position), None);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Context, Div, ElementId, HoverListenerMode, Pixels, Size, Task, Window,
+    Context, Div, ElementId, HoverListenerMode, Pixels, Size, Window,
     base::motion::{Transition, transition},
     deferred, div,
     prelude::*,
@@ -12,7 +12,7 @@ use media_core::playback::{Phase, ProgressStyle};
 use ui_core::preferences::media::PlayerSidebarWidth;
 use ui_kit::ui::player::{
     self,
-    overlay::{ExpandedSidebar, Visibility, bottom_scrim},
+    overlay::{ControlPolicy, ExpandedSidebar, ControlsOverlay, PlayerControls, bottom_scrim},
 };
 
 use super::{DetailView, Playback, PlaybackSurface, Progress, video::ActionSite};
@@ -140,27 +140,47 @@ impl ExpandedLayout {
     }
 }
 
-#[derive(Default)]
-pub(super) struct VodOverlay {
-    visibility: Visibility,
-    pub(super) brightness: player::frame::Brightness,
-    pub(super) touch_pan: player::input::TouchPan,
-    wake: Option<Task<()>>,
-    pub(super) cursor: player::overlay::PlayerCursor,
-    strip_hovered: bool,
-}
-
-impl VodOverlay {
-    pub(super) fn reset(&mut self, cx: &gpui_kit::App) {
-        self.cursor.restore(cx);
-        *self = Self::default();
+impl PlayerControls for DetailView {
+    fn controls_overlay(&mut self) -> &mut ControlsOverlay {
+        &mut self.overlay
     }
 
-    pub(super) fn suspend(&mut self, cx: &gpui_kit::App) {
-        self.cursor.restore(cx);
-        self.wake.take();
-        self.touch_pan = Default::default();
-        self.visibility = Visibility::Held;
+    fn hint(&mut self) -> &mut player::Hint {
+        &mut self.hint
+    }
+
+    fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle(window, cx);
+    }
+
+    fn step_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) -> u16 {
+        self.on_volume_action(player::volume::VolumeAction::Step(delta), window, cx);
+        self.player_volume().level
+    }
+
+    fn control_policy(&self, window: &Window, cx: &gpui_kit::App) -> Option<ControlPolicy> {
+        if self.surface != PlaybackSurface::Page
+            || self.player_window.shows_placeholder()
+            || self.controls_locked(window)
+        {
+            return None;
+        }
+        let playing = matches!(
+            &self.playback,
+            Playback::Active { status, progress: Progress::Following | Progress::Seeking { .. }, .. }
+                if status.phase == Phase::Playing
+        );
+        let fullscreen = self.is_player_fullscreen(window);
+        let held = !playing
+            || self.media.audio_only
+            || self.controls_focus.contains_focused(window, cx)
+            || self.player_sidebar_open()
+            || fullscreen && !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
+            || self.control_menu.active().is_some()
+            || self.tools.panel_open()
+            || self.subtitles.dragging();
+        let hide_cursor = (fullscreen || self.is_theater(window)) && self.shortcut_hints.is_empty();
+        Some(ControlPolicy { held, hide_cursor })
     }
 }
 
@@ -214,87 +234,17 @@ impl DetailView {
     }
 
     pub(super) fn controls_shown(&self, window: &Window) -> bool {
-        (self.overlay.visibility.shown() || !self.shortcut_hints.is_empty())
+        (self.overlay.shown() || !self.shortcut_hints.is_empty())
             && !self.controls_locked(window)
             && !window.is_fullscreen_transitioning()
     }
 
     pub(super) fn refresh_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.sync_control_visibility(false, window, cx) {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn tap_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.overlay.visibility.shown() {
-            self.overlay.visibility = Visibility::Hidden;
-            self.overlay.wake.take();
-            cx.notify();
-        } else {
-            self.show_controls(window, cx);
-        }
+        self.update_controls(false, window, cx);
     }
 
     pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.sync_control_visibility(true, window, cx) {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn sync_control_visibility(
-        &mut self,
-        reveal: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.surface != PlaybackSurface::Page
-            || self.player_window.shows_placeholder()
-            || !window.visibility().is_visible()
-            || window.is_fullscreen_transitioning()
-            || self.controls_locked(window)
-        {
-            self.overlay.suspend(cx);
-            return false;
-        }
-        let playing = matches!(
-            &self.playback,
-            Playback::Active { status, progress: Progress::Following | Progress::Seeking { .. }, .. }
-                if status.phase == Phase::Playing
-        );
-        let fullscreen = self.is_player_fullscreen(window);
-        let hovered =
-            !window.last_input_was_touch() && window.is_window_active() && self.overlay.strip_hovered;
-        let held = !playing
-            || self.media.audio_only
-            || hovered
-            || self.controls_focus.contains_focused(window, cx)
-            || self.player_sidebar_open()
-            || fullscreen && !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
-            || self.control_menu.active().is_some()
-            || self.tools.panel_open()
-            || self.subtitles.dragging();
-        let now = cx.background_executor().now();
-        let previous = self.overlay.visibility;
-        self.overlay.visibility = previous.update(held, reveal, now);
-        let hide_cursor = (fullscreen || self.is_theater(window)) && self.shortcut_hints.is_empty();
-        self.overlay
-            .cursor
-            .sync(previous, self.overlay.visibility, hide_cursor, window, cx);
-        if let Visibility::Grace(deadline) = self.overlay.visibility {
-            if self.overlay.wake.is_none() {
-                let remaining = deadline.saturating_duration_since(now);
-                self.overlay.wake = Some(cx.spawn_in(window, async move |view, cx| {
-                    cx.background_executor().timer(remaining).await;
-                    let _ = view.update_in(cx, |view, window, cx| {
-                        view.overlay.wake.take();
-                        view.refresh_controls(window, cx);
-                    });
-                }));
-            }
-        } else {
-            self.overlay.wake.take();
-        }
-        previous.shown() != self.overlay.visibility.shown()
+        self.update_controls(true, window, cx);
     }
 
     pub(super) fn vod_overlay(
@@ -440,7 +390,6 @@ impl DetailView {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
 
     use super::*;
 
@@ -522,26 +471,5 @@ mod tests {
         let open = fullscreen(gpui_kit::size(px(640.), px(500.)), Some((520.into(), 1.)));
         assert_eq!(open.overlay_inset(), 320.);
         assert!(open.stage[0] - open.dock_width() >= 2. * DOCK_SIDE_INSET);
-    }
-
-    #[test]
-    fn controls_hide_only_after_the_latest_grace_period() {
-        let now = Instant::now();
-        let delay = Duration::from_secs(2);
-        let grace = Visibility::Held.update(false, false, now);
-        let moved = grace.update(false, true, now + Duration::from_secs(1));
-        assert!(moved.update(false, false, now + delay).shown());
-        assert!(!moved.update(false, false, now + delay + Duration::from_secs(1)).shown());
-    }
-
-    #[test]
-    fn releasing_a_hold_starts_a_fresh_grace_period() {
-        let now = Instant::now();
-        let delay = Duration::from_secs(2);
-        let held = Visibility::Hidden.update(true, false, now);
-        let release = now + delay;
-        let grace = held.update(false, false, release);
-        assert!(grace.update(false, false, release + Duration::from_secs(1)).shown());
-        assert!(!grace.update(false, false, release + delay).shown());
     }
 }

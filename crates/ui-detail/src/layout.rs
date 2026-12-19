@@ -1,3 +1,4 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use app_core::{RequestError, accounts::Purpose};
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, ScrollAnchor, ScrollHandle, Stateful, Window, div,
