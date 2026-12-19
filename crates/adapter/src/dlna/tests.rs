@@ -65,6 +65,7 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
     assert_eq!(device.address, IpAddr::from(LOOPBACK));
 
     let media = Media {
+        audio_key: None,
         volume: None,
         referer: REFERER.into(),
         candidates: ["unavailable", "encoded", "redirect-loop", "redirect"]
@@ -203,6 +204,7 @@ fn closing_relay_closes_an_in_flight_media_body() {
         LOOPBACK.into(),
         LOOPBACK.into(),
         Media {
+            audio_key: None,
             volume: None,
             referer: REFERER.into(),
             candidates: vec![MediaCandidate { url, audio: None }],

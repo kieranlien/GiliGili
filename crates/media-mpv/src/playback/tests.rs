@@ -393,6 +393,7 @@ fn split_audio_recovery_keeps_the_first_frame_paused_until_audio_is_selected() {
     let audio = audio();
     let missing = audio.path().with_extension("missing").to_string_lossy().into_owned();
     let source = Source::Online(Media {
+        audio_key: None,
         volume: None,
         candidates: vec![MediaCandidate {
             url: video.path().to_string_lossy().into_owned(),
@@ -557,6 +558,7 @@ fn complete<F: Future>(future: F, deadline: Instant) -> F::Output {
 
 pub(super) fn online(path: &Path) -> Source {
     Source::Online(Media {
+        audio_key: None,
         volume: None,
         candidates: vec![MediaCandidate {
             url: path.to_string_lossy().into_owned(),

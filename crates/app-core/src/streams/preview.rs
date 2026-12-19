@@ -226,6 +226,7 @@ mod tests {
             })
             .into(),
             audio: vec![AudioTrack {
+                key: None,
                 quality: AudioQuality::Kbps132.code(),
                 label: String::new(),
                 bitrate_bps: None,

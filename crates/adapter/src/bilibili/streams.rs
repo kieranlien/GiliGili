@@ -6,7 +6,7 @@ use std::{
 };
 
 pub(super) use app_core::streams::*;
-use media_core::source::{Media, MediaCandidate};
+use media_core::source::{AudioResourceKey, Media, MediaCandidate};
 use reqwest::{
     StatusCode,
     header::{self, HeaderValue},
@@ -73,7 +73,7 @@ impl StreamsPort for Api {
         };
         let mut formats = BTreeMap::new();
         merge_formats(&mut formats, &playback);
-        add_playback(&mut catalog, playback, max_quality);
+        add_playback(&mut catalog, playback, max_quality, id);
         let follow_up = if catalog.video.is_empty()
             || guest_ugc
                 && catalog.access == PlaybackAccess::Full
@@ -123,7 +123,7 @@ impl StreamsPort for Api {
                             .map_or_else(Vec::new, WireTranslations::languages);
                     }
                     merge_formats(&mut formats, &playback);
-                    add_playback(&mut catalog, playback, max_quality);
+                    add_playback(&mut catalog, playback, max_quality, id);
                 }
                 Ok(_) => {}
                 Err(error) if catalog.video.is_empty() => return Err(error),
@@ -376,7 +376,12 @@ fn video_format(format: WireQuality, ugc: bool, authenticated: bool) -> VideoFor
     }
 }
 
-fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_quality: u32) {
+fn add_playback(
+    catalog: &mut StreamCatalog,
+    mut playback: Playback,
+    max_video_quality: u32,
+    id: PlaybackId<'_>,
+) {
     if catalog.volume.is_none() {
         catalog.volume = playback.volume.take();
     }
@@ -404,13 +409,36 @@ fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_q
                 );
             }
         }
+        let mut seen = HashSet::new();
         for mut representation in dash.audio_tracks() {
             let urls = representation.urls();
             if !urls.is_empty() {
                 let quality = representation.id;
+                let key = representation
+                    .codecs
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|codec| {
+                        !codec.is_empty() && quality != 0 && catalog.access == PlaybackAccess::Full
+                    })
+                    .map(|codec| AudioResourceKey {
+                        video: id.bvid.as_str().to_owned(),
+                        part: id.cid,
+                        quality,
+                        codec: codec.to_owned(),
+                        codec_id: representation.codecid,
+                        language: catalog.translation.query_value().to_owned(),
+                    });
+                let unique = seen.insert(quality);
                 match catalog.audio.iter_mut().find(|track| track.quality == quality) {
-                    Some(track) => append_urls(&mut track.urls, urls),
+                    Some(track) => {
+                        if !unique || track.key != key {
+                            track.key = None;
+                        }
+                        append_urls(&mut track.urls, urls);
+                    }
                     None => catalog.audio.push(AudioTrack {
+                        key,
                         quality,
                         label: audio_label(quality),
                         bitrate_bps: representation.bitrate_bps(),
@@ -581,7 +609,7 @@ impl LivePlayback {
         Ok(LiveStream::new(
             quality,
             qualities,
-            Media { volume: None, candidates, referer },
+            Media { audio_key: None, volume: None, candidates, referer },
         ))
     }
 }
@@ -624,9 +652,15 @@ mod tests {
             resume_position: None,
             referer: episode.referer(),
         };
-        add_playback(&mut catalog, playback, u32::MAX);
+        add_test_playback(&mut catalog, playback, u32::MAX);
         let media = catalog.media(Selection { video: 0, audio: None }, None, false);
         assert_eq!(media.candidates[0].url, "https://cdn.example/trial.mp4");
+        assert!(
+            catalog
+                .media(Selection { video: 0, audio: None }, None, true)
+                .audio_key
+                .is_none()
+        );
     }
 
     #[test]
@@ -771,6 +805,16 @@ mod tests {
         );
     }
 
+    fn add_test_playback(catalog: &mut StreamCatalog, playback: Playback, max_quality: u32) {
+        let id = PlaybackId {
+            bvid: &Bvid::from_aid(NonZeroU64::MIN).unwrap(),
+            cid: NonZeroU64::MIN,
+            episode: None,
+            translation: None,
+        };
+        add_playback(catalog, playback, max_quality, id);
+    }
+
     fn empty_catalog() -> StreamCatalog {
         StreamCatalog {
             volume: None,
@@ -797,7 +841,7 @@ mod tests {
         }))
         .unwrap();
         merge_formats(&mut formats, &high);
-        add_playback(&mut catalog, high, u32::MAX);
+        add_test_playback(&mut catalog, high, u32::MAX);
         assert_eq!(missing_standard_quality(&catalog, &formats), Some(80));
 
         let standard = serde_json::from_value(serde_json::json!({
@@ -807,12 +851,55 @@ mod tests {
             ]}
         }))
         .unwrap();
-        add_playback(&mut catalog, standard, u32::MAX);
+        add_test_playback(&mut catalog, standard, u32::MAX);
         assert_eq!(missing_standard_quality(&catalog, &formats), None);
         assert_eq!(
             catalog.video.iter().map(|track| track.quality).collect::<Vec<_>>(),
             [112, 80, 32]
         );
+    }
+
+    #[test]
+    fn dash_audio_identity_follows_the_selected_resource_independently_of_video_quality() {
+        let mut catalog = empty_catalog();
+        catalog.translation = AudioTranslation::Language(serde_json::from_str(r#""en""#).unwrap());
+        let bvid = Bvid::from_aid(NonZeroU64::MIN).unwrap();
+        let cid = NonZeroU64::new(42).unwrap();
+        let id = PlaybackId { bvid: &bvid, cid, episode: None, translation: None };
+        let playback = serde_json::from_value(serde_json::json!({
+            "dash": {
+                "video": [{"id":80,"baseUrl":"https://cdn.example/high"},{"id":64,"baseUrl":"https://cdn.example/low"}],
+                "audio": [
+                    {"id":30232,"codecs":"mp4a.40.2","baseUrl":"https://cdn.example/audio"},
+                    {"id":30216,"codecs":"mp4a.40.2","baseUrl":"https://cdn.example/audio"},
+                    {"id":30250,"baseUrl":"https://cdn.example/audio"}
+                ]
+            }
+        })).unwrap();
+        add_playback(&mut catalog, playback, u32::MAX, id);
+        let key = |video, audio| {
+            catalog
+                .media(Selection { video, audio: Some(audio) }, None, false)
+                .audio_key
+        };
+        let expected = AudioResourceKey {
+            video: bvid.as_str().to_owned(),
+            part: cid,
+            quality: 30232,
+            codec: "mp4a.40.2".into(),
+            codec_id: None,
+            language: "en".into(),
+        };
+        assert_eq!(key(0, 0), Some(expected));
+        assert_eq!(key(0, 0), key(1, 0));
+        assert_ne!(key(0, 0), key(0, 1));
+        assert!(key(0, 2).is_none());
+        let other = serde_json::from_value(serde_json::json!({
+            "dash":{"audio":[{"id":30232,"codecs":"other","baseUrl":"https://cdn.example/audio"}]}
+        }))
+        .unwrap();
+        add_playback(&mut catalog, other, u32::MAX, id);
+        assert!(catalog.audio[0].key.is_none());
     }
 
     #[test]
@@ -827,7 +914,7 @@ mod tests {
             "dash": {
                 "video": [{"id": 80, "codecid": 7, "baseUrl": video, "backupUrl": [mirror]}],
                 "audio": [
-                    {"id": 30232, "bandwidth": 131_072, "baseUrl": audio, "backupUrl": [mirror_audio]},
+                    {"id": 30232, "codecs": "mp4a.40.2", "bandwidth": 131_072, "baseUrl": audio, "backupUrl": [mirror_audio]},
                     {"id": 30216, "bandwidth": 0, "baseUrl": "https://audio.example/low"}
                 ],
                 "dolby": {"audio": [{"id": 30250, "baseUrl": "https://audio.example/dolby"}]},
@@ -835,7 +922,7 @@ mod tests {
             }
         }))
         .unwrap();
-        add_playback(&mut catalog, playback, VideoQuality::P1080.code());
+        add_test_playback(&mut catalog, playback, VideoQuality::P1080.code());
         assert_eq!(
             catalog
                 .audio
@@ -871,6 +958,9 @@ mod tests {
         }
 
         let audio_only = catalog.media(selected, Some("mirror.example"), true);
+        assert!(follows.audio_key.is_some());
+        assert_eq!(follows.audio_key, audio_only.audio_key);
+        assert_eq!(follows.audio_key, catalog.media(selected, None, false).audio_key);
         assert_eq!(audio_only.volume.as_ref().unwrap().gain(), 2.);
         assert_eq!(catalog.media(selected, None, false).volume.unwrap().gain(), 2.);
         assert_eq!(audio_only.candidates.len(), 2);

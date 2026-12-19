@@ -168,6 +168,7 @@ fn play(url: String, check: impl FnOnce(&dyn Player, &mut Updates)) {
     options.mode = Mode::Audio;
     options.target = None;
     let media = Media {
+        audio_key: None,
         volume: None,
         candidates: vec![MediaCandidate { url, audio: None }],
         referer: REFERER.into(),
@@ -282,6 +283,7 @@ fn slow_seek_uses_backup_at_last_target_and_preserves_pause() {
         options.target = None;
         options.output.buffer = Buffer { mib: 8, seconds: 2 };
         let media = Media {
+            audio_key: None,
             volume: None,
             candidates: ["slow", "backup"]
                 .map(|path| MediaCandidate {
@@ -341,6 +343,7 @@ fn split_switches_preserve_worker_and_request_only_the_active_tracks() {
                     MediaCandidate { url: audio, audio: None }
                 };
                 let media = Media {
+                    audio_key: None,
                     candidates: vec![candidate],
                     volume: Some(TrackVolume {
                         measured_i: -15.,

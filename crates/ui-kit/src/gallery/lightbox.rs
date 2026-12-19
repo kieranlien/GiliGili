@@ -331,6 +331,7 @@ impl Lightbox {
             return;
         };
         let source = Source::Online(Media {
+            audio_key: None,
             volume: None,
             candidates: vec![MediaCandidate { url: url.into(), audio: None }],
             referer: SITE.into(),

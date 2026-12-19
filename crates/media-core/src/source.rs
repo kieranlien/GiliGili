@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{num::NonZeroU64, path::PathBuf, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,8 +18,19 @@ pub enum Source {
     File(PathBuf),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AudioResourceKey {
+    pub video: String,
+    pub part: NonZeroU64,
+    pub quality: u32,
+    pub codec: String,
+    pub codec_id: Option<u32>,
+    pub language: String,
+}
+
 #[derive(Clone)]
 pub struct Media {
+    pub audio_key: Option<AudioResourceKey>,
     pub volume: Option<TrackVolume>,
     pub candidates: Vec<MediaCandidate>,
     pub referer: String,

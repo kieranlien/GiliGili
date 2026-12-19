@@ -6,7 +6,7 @@ mod routes;
 use std::{collections::HashSet, num::NonZeroU64, sync::Arc, time::Duration};
 
 use http::HeaderValue;
-use media_core::source::{AudioCandidates, Media, MediaCandidate};
+use media_core::source::{AudioCandidates, AudioResourceKey, Media, MediaCandidate};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -283,6 +283,7 @@ pub struct VideoTrack {
 }
 
 pub struct AudioTrack {
+    pub key: Option<AudioResourceKey>,
     pub quality: u32,
     pub label: String,
     pub bitrate_bps: Option<NonZeroU64>,
@@ -471,6 +472,9 @@ impl StreamCatalog {
             }));
         }
         Media {
+            audio_key: audio
+                .filter(|_| audio_only || candidates.first().is_some_and(|c| c.audio.is_some()))
+                .and_then(|track| track.key.clone()),
             volume: self.volume.clone(),
             candidates,
             referer: self.referer.clone(),
@@ -708,6 +712,7 @@ mod tests {
             ]
             .into_iter()
             .map(|quality| AudioTrack {
+                key: None,
                 quality,
                 label: String::new(),
                 bitrate_bps: None,

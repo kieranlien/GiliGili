@@ -122,6 +122,7 @@ impl app_core::cast::Casting for Api {
         let track =
             track.ok_or_else(|| RequestError::Unavailable("此视频没有可投屏的 MP4 播放流。".into()))?;
         Ok(Media {
+            audio_key: None,
             volume: None,
             candidates: track
                 .urls

@@ -152,6 +152,7 @@ mod tests {
             volume: None,
             video: Vec::new(),
             audio: vec![AudioTrack {
+                key: None,
                 quality: AudioQuality::Kbps192.code(),
                 label: String::new(),
                 bitrate_bps: None,
