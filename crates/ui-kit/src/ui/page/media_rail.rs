@@ -215,7 +215,13 @@ pub fn media_card(
                 .truncate()
                 .child(title.to_owned()),
         )
-        .child(crate::ui::caption(palette).text_xs().truncate().child(subtitle))
+        .child(
+            crate::ui::caption(palette)
+                .text_xs()
+                .pr(crate::ui::rem(22.))
+                .truncate()
+                .child(subtitle),
+        )
 }
 
 #[cfg(test)]

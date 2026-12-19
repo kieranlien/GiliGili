@@ -321,9 +321,9 @@ fn log_failure(room: NonZeroU64, source: Source, error: &RequestError) {
     eprintln!("直播间 {room} 加载「{}」失败：{reason}", source.label());
 }
 
-fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
+fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> gpui_kit::AnyElement {
     let room = card.room;
-    Button::new(format!("live-related-{}", card.room))
+    let card = Button::new(format!("live-related-{}", card.room))
         .ghost()
         .w(px(width))
         .min_w_0()
@@ -384,6 +384,7 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
+                                .pr(ui::rem(20.))
                                 .text_color(rgb(palette.panel_muted()))
                                 .when(palette.has_wallpaper(), |text| {
                                     text.font_weight(FontWeight::MEDIUM)
@@ -391,7 +392,14 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
                                 .child(card.streamer.clone().unwrap_or_else(|| "主播未署名".into())),
                         ),
                 ),
-        )
+        );
+    ui_kit::gallery::CardMenu::live(room).attach(
+        div()
+            .id(("live-related-card", room.get()))
+            .w(px(width))
+            .flex_none()
+            .child(card),
+    )
 }
 
 #[cfg(test)]

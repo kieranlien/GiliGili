@@ -19,7 +19,6 @@ use gpui_kit::{
         WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
-        menu::ContextMenuExt,
     },
     div,
     prelude::*,
@@ -37,7 +36,7 @@ use crate::{
     MainView, PageContent, PageState,
     browse_nav::{BrowseSubpage, LiveTab},
     content::{
-        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category, copy_link_menu,
+        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
         selection_outline,
     },
     navigation::chrome::ToolbarTab,
@@ -768,7 +767,7 @@ impl MainView {
                                     let room = &state.list.rooms[index];
                                     let cover = batch.render(index, room_cover(room), cx);
                                     let id = room.room;
-                                    div()
+                                    let tile = div()
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
                                         .child(ui::wallpaper::card_background(palette))
@@ -789,11 +788,8 @@ impl MainView {
                                         )
                                         .when(keyboard.active() == Some(&room.room), |card| {
                                             card.child(selection_outline(palette))
-                                        })
-                                        .context_menu(copy_link_menu(move || {
-                                            format!("https://live.bilibili.com/{id}")
-                                        }))
-                                        .into_any_element()
+                                        });
+                                    ui_kit::gallery::CardMenu::live(id).attach(tile)
                                 })
                             })
                             .unwrap_or_default()
@@ -895,6 +891,7 @@ impl MainView {
                         div()
                             .opacity(visual.text)
                             .h(layout.metadata)
+                            .pr(ui::rem(22.))
                             .truncate()
                             .text_size(px(12. * scale))
                             .line_height(layout.metadata)

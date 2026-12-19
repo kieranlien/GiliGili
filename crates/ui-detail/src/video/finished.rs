@@ -1,6 +1,10 @@
-use app_core::VideoCard;
+use app_core::{
+    VideoCard,
+    links::{VideoId, VideoLink},
+};
+use ui_kit::gallery::{VideoCardMenu, VideoCreator};
 use gpui_kit::{
-    Context, Div, FontWeight, Stateful,
+    AnyElement, Context, Div, FontWeight,
     assets::IconName,
     component::button::{Button, ButtonCustomVariant, ButtonVariants},
     div,
@@ -119,15 +123,33 @@ fn finished_card(
     card_width: f32,
     palette: Palette,
     cx: &Context<DetailView>,
-) -> Stateful<Div> {
+) -> AnyElement {
     let target = card.clone();
+    let play = card.clone();
+    let video = VideoCardMenu::new(
+        VideoLink {
+            id: VideoId::Bv(card.bvid.clone()),
+            part: None,
+            start: None,
+        },
+        &card.title,
+        card.cover.as_deref(),
+        VideoCreator::known(card.owner_id, &card.owner),
+    )
+    .metrics(card.duration, card.views, None)
+    .on_play(cx.listener(move |_, _, _, cx| {
+        cx.emit(OpenRelated {
+            card: play.clone(),
+            action: RelatedAction::ContinueInPlayer,
+        });
+    }));
     let views = card.views.map(ui::abbreviated_count);
     let metadata = match (card.owner.is_empty(), views) {
         (true, views) => views.unwrap_or_default(),
         (false, Some(views)) => format!("{} · {views}", card.owner),
         (false, None) => card.owner.clone(),
     };
-    div()
+    let element = div()
         .id(format!("after-play-{}", card.bvid))
         .w(px(card_width))
         .flex_none()
@@ -165,6 +187,7 @@ fn finished_card(
                     div()
                         .h(px(META_LINE_HEIGHT))
                         .text_xs()
+                        .pr(px(20.))
                         .line_height(px(META_LINE_HEIGHT))
                         .text_color(white().opacity(0.66))
                         .truncate()
@@ -176,7 +199,8 @@ fn finished_card(
                 card: target.clone(),
                 action: RelatedAction::ContinueInPlayer,
             });
-        }))
+        }));
+    video.attach(element, 1., cx)
 }
 
 #[cfg(test)]
