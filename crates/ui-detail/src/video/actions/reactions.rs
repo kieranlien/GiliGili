@@ -1,6 +1,7 @@
 mod hold;
 mod motion;
 
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::time::Instant;
 
 use app_core::{
@@ -539,7 +540,7 @@ impl DetailView {
             .accessibility_label("选择收藏夹")
             .aria_expanded(open)
             .when(!open, |arrow| {
-                arrow.tooltip(|window, cx| Tooltip::new("选择收藏夹").build(window, cx))
+                arrow.managed_tooltip(|window, cx| Tooltip::new("选择收藏夹").build(window, cx))
             })
             .disabled(self.video_busy())
             .track_focus(&buttons.folders)

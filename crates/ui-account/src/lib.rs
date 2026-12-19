@@ -871,7 +871,7 @@ impl AccountView {
             .disabled(busy)
             .tooltip("账号操作")
             .accessibility_label("账号操作")
-            .dropdown_menu_with_anchor(Anchor::TopRight, {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, {
                 let account = account.clone();
                 move |menu, _, _| {
                     let device = weak.clone();

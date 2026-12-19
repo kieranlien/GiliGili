@@ -510,7 +510,7 @@ impl ArticleView {
         };
         let view = cx.weak_entity();
         ui::page::more_button("article-more").dropdown_menu_with_anchor(
-            Anchor::TopRight,
+            Anchor::TopCenter,
             move |menu, _, _| {
                 menu.item(ui::feedback::copy_text_item("复制链接", source.url().to_string()))
                     .item(

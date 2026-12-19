@@ -536,7 +536,7 @@ impl MainView {
                                 palette,
                             )
                             .dropdown_menu_with_anchor(
-                                Anchor::BottomRight,
+                                Anchor::BottomCenter,
                                 move |mut menu, _, _| {
                                     for &destination in &overflow {
                                         let weak = weak.clone();
@@ -640,7 +640,7 @@ impl MainView {
         );
         let button = if me {
             let anchor = if bottom {
-                Anchor::BottomRight
+                Anchor::BottomCenter
             } else {
                 Anchor::LeftCenter
             };

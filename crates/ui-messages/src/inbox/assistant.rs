@@ -49,7 +49,7 @@ impl MessagesView {
         controls.child(
             ui::page::icon_button("inbox-more", IconName::Ellipsis, "更多私信入口")
                 .when(narrow, |button| button.track_focus(&self.assistant_trigger))
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                     for (label, target) in &items {
                         let view = view.clone();
                         let target = target.clone();

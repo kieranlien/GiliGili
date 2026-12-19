@@ -162,7 +162,7 @@ impl RelationsView {
             .dropdown_caret(true)
             .accessibility_label(format!("关注分组：{label}"))
             .disabled(self.editing)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 let menu = options.iter().fold(menu, |menu, (filter, label)| {
                     let view = view.clone();
                     let choice = filter.clone();
@@ -325,7 +325,7 @@ impl RelationsView {
         let menu = self.connection_menu(panel, user, cx);
         let more = more_button(("connection-more", uid.get()))
             .disabled(busy || self.connections.staged(uid).is_some())
-            .dropdown_menu_with_anchor(Anchor::TopRight, menu.clone());
+            .dropdown_menu_with_anchor(Anchor::TopCenter, menu.clone());
         let more = if panel == Panel::Fans {
             RowActions::in_group(UserCard::HOVER_GROUP)
                 .child(more)
@@ -426,7 +426,7 @@ impl RelationsView {
         let mutual = relation.state == FollowState::Mutual;
         let label = if mutual { "已互粉" } else { "已关注" };
         Popover::new(("connection-relationship", uid.get()))
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::TopCenter)
             .w(ui::rem(264.))
             .p_2()
             .open(open)
@@ -701,7 +701,7 @@ impl RelationsView {
         batch_action("move-connections", IconName::FolderCog, "批量移动分组")
             .dropdown_caret(true)
             .disabled(self.editing || self.selection.is_empty() || !ready)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 groups.iter().fold(menu, |menu, (id, label)| {
                     let id = *id;
                     let view = view.clone();

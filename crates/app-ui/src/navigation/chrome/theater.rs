@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use super::*;
 use crate::{
     detail::DetailView,
@@ -289,7 +290,7 @@ pub(super) fn title(
                 .when(windows_controls, |label| label.occlude())
                 .child(label)
                 .when(truncated, |label| {
-                    label.tooltip(move |window, cx| {
+                    label.managed_tooltip(move |window, cx| {
                         Tooltip::new(full.clone())
                             .max_w((window.viewport_size().width - px(32.)).min(px(520.)))
                             .build(window, cx)

@@ -498,7 +498,7 @@ impl Gallery {
                     .on_click(cx.listener(move |gallery, _, _, cx| gallery.copy(preferred, cx))),
             )
             .menu_accessibility_label("选择复制内容")
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomCenter, move |mut menu, _, _| {
                 for kind in CopyKind::ALL {
                     if season && kind == CopyKind::Bvid {
                         continue;

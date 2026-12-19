@@ -121,7 +121,7 @@ impl DetailView {
             .outline()
             .label(category.label())
             .accessibility_label("片段类别")
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                 for category in Category::ALL {
                     let view = view.clone();
                     menu = menu.item(PopupMenuItem::new(category.label()).on_click(move |_, _, cx| {
@@ -146,7 +146,7 @@ impl DetailView {
             .label(action.label())
             .accessibility_label("片段行为")
             .disabled(category.actions().len() == 1)
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                 for &action in category.actions() {
                     let view = view.clone();
                     menu = menu.item(PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {

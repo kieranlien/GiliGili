@@ -549,7 +549,7 @@ impl MainView {
                 page::more_button("offline-more")
                     .h(ui::browse::CONTROL_HEIGHT)
                     .disabled(cached == 0)
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                         menu.item(
                             PopupMenuItem::new(if checking {
                                 "正在检查文件…"
@@ -682,7 +682,7 @@ impl MainView {
                     page::batch_action("batch-cache-update", IconName::RefreshCw, "更新资料")
                         .dropdown_caret(true)
                         .disabled(disabled)
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                             refresh_items(menu, &keys.iter().cloned().collect::<Vec<_>>())
                         }),
                 )
@@ -980,7 +980,7 @@ impl MainView {
         };
         let view = cx.weak_entity();
         page::more_button("cache-menu").dropdown_menu_with_anchor(
-            Anchor::TopRight,
+            Anchor::TopCenter,
             move |mut menu, window, cx| {
                 if cached {
                     let view = view.clone();

@@ -10,10 +10,10 @@ use gpui_kit::{
     accesskit::Role,
     assets::IconName,
     component::{
-        ActiveTheme, Icon, IndexPath, Placement, Sizable,
+        ActiveTheme, Icon, IndexPath, Sizable,
         searchable_list::{SearchableListDelegate, SearchableListItem},
         select::{Select, SelectEvent, SelectState},
-        tooltip::{Tooltip, tooltip_at},
+        tooltip::{ManagedTooltipExt, Tooltip},
     },
     div,
     prelude::*,
@@ -73,7 +73,7 @@ impl SearchableListItem for QualityChoice {
                 .truncate()
                 .child(audio.trigger.clone())
                 .when_some(audio.bitrate.clone(), |label, bitrate| {
-                    tooltip_at(label, Placement::Top, move |window, cx| {
+                    label.managed_tooltip(move |window, cx| {
                         Tooltip::new(bitrate.clone()).build(window, cx)
                     })
                 })

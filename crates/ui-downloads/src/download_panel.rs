@@ -12,13 +12,13 @@ use gpui_kit::{
     ScrollStrategy, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable, Icon, Placement, Sizable, WindowExt,
+        Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         checkbox::Checkbox,
         menu::{DropdownMenu, PopupMenuItem},
         scroll::Scrollbar,
         tab::Tab,
-        tooltip::{Tooltip, tooltip_at},
+        tooltip::{ManagedTooltipExt, Tooltip},
     },
     div,
     prelude::*,
@@ -528,7 +528,7 @@ impl DownloadPanel {
         let focus = focus.clone();
         let dropdown = trigger
             .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                 for (id, name, detail) in &choices {
                     let id = *id;
                     let view = view.clone();
@@ -724,7 +724,7 @@ impl DownloadPanel {
                 .accessibility_label(format!("合集 · {label}"))
                 .track_focus(&self.group_focus)
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                     for (group, label) in labels.iter().enumerate() {
                         let view = view.clone();
                         menu = menu.item(
@@ -876,16 +876,13 @@ fn quality_option(id: u32, name: &str, detail: Option<&str>) -> PopupMenuItem {
     let detail = detail.to_owned();
     PopupMenuItem::element(move |_, _| {
         let detail = detail.clone();
-        tooltip_at(
-            div()
-                .id(("cache-quality-option", id as usize))
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(name.clone()),
-            Placement::Top,
-            move |window, cx| Tooltip::new(detail.clone()).build(window, cx),
-        )
+        div()
+            .id(("cache-quality-option", id as usize))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(name.clone())
+            .managed_tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
     })
     .accessibility_label(accessible)
 }

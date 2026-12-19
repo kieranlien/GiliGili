@@ -86,7 +86,7 @@ impl SettingsView {
                 .h(CONTROL_HEIGHT)
                 .disabled(DataWork::busy(cx))
                 .dropdown_caret(true)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                     let actions: [(_, FontAction, _); 2] = [
                         ("替换字体…", Self::open_font, false),
                         ("移除字体", Self::remove_font, true),

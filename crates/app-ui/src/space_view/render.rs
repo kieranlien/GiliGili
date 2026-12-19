@@ -337,7 +337,7 @@ impl SpaceView {
             .child(
                 more_button("space-profile-menu")
                     .when(header == Header::Space, |button| button.custom(banner_button_colors(cx)))
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, window, cx| {
                         let item = |label: &'static str, page: SpaceSubpage| {
                             let view = view.clone();
                             PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -473,7 +473,7 @@ impl SpaceView {
             div().min_w_0().max_w_full().child(ui_account::switcher(
                 accounts.clone(),
                 trigger,
-                Anchor::TopLeft,
+                Anchor::TopCenter,
                 gpui_kit::MouseButton::Left,
                 scale,
                 self.palette,

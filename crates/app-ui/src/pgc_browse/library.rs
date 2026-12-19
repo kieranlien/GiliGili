@@ -912,7 +912,7 @@ impl MainView {
             .accessibility_label(format!("排序 · {}", sort_label(sort)))
             .label(sort_label(sort))
             .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
                 for option in [FollowSort::LastWatched, FollowSort::LastUpdated, FollowSort::FollowedAt]
                 {
                     let view = view.clone();

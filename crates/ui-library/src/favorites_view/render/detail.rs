@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::num::NonZeroU64;
 
 use app_core::{
@@ -71,7 +72,7 @@ impl FavoritesView {
         Some(
             icon_button("switch-favorite-folder", IconName::ChevronDown, "切换收藏夹")
                 .disabled(self.work.is_some())
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, cx| {
                     let Some(owner) = view.upgrade() else { return menu };
                     owner.read(cx).folders.iter().fold(menu, |menu, folder| {
                         let view = view.clone();
@@ -119,7 +120,7 @@ impl FavoritesView {
                 "全部"
             })
             .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 [(SearchScope::Current, current), (SearchScope::All, "全部收藏夹")]
                     .into_iter()
                     .fold(menu, |menu, (value, label)| {
@@ -185,7 +186,7 @@ impl FavoritesView {
         more_button("favorite-folder-actions")
             .h(CONTROL_HEIGHT)
             .disabled(self.busy())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
                 for (choice, label) in [(MediaLayout::Grid, "网格视图"), (MediaLayout::List, "列表视图")]
                 {
                     let owner = view.clone();
@@ -383,7 +384,7 @@ impl FavoritesView {
                     || self.batch_selection.as_ref().is_none_or(|items| items.is_empty())
                     || !has_target,
             )
-            .dropdown_menu(move |menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, cx| {
                 let Some(owner) = view.upgrade() else { return menu };
                 owner.read(cx).folders.iter().filter(|folder| folder.id != source).fold(
                     menu,
@@ -474,7 +475,9 @@ impl FavoritesView {
                         |link, date| {
                             let date =
                                 date.with_timezone(&chrono::Local).format("收藏于 %Y-%m-%d").to_string();
-                            link.tooltip(move |window, cx| Tooltip::new(date.clone()).build(window, cx))
+                            link.managed_tooltip(move |window, cx| {
+                                Tooltip::new(date.clone()).build(window, cx)
+                            })
                         },
                     );
                     (row, link)

@@ -222,7 +222,7 @@ impl SettingsView {
             .label(label)
             .dropdown_caret(true)
             .disabled(DataWork::busy(cx))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 actions.iter().fold(menu, |menu, &(label, action)| {
                     let view = view.clone();
                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {

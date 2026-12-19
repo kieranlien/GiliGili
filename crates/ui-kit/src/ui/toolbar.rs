@@ -109,7 +109,7 @@ impl ToolbarButton {
             });
         match self.menu {
             Some(build) => button
-                .dropdown_menu_with_anchor(Anchor::TopRight, build)
+                .dropdown_menu_with_anchor(Anchor::TopCenter, build)
                 .into_any_element(),
             None => button.into_any_element(),
         }

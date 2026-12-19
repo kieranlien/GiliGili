@@ -518,7 +518,7 @@ impl SearchView {
                         card_action(
                             "search-video-menu-trigger",
                             tile.more_button("search-video-more")
-                                .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
+                                .dropdown_menu_with_anchor(Anchor::TopCenter, move |popup, _, cx| {
                                     menu.items(popup, cx)
                                 }),
                         )

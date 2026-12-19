@@ -345,28 +345,32 @@ impl DetailView {
                                 Button::new("change-segment-category")
                                     .outline()
                                     .label("更改类别")
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        for &choice in &choices {
-                                            let view = view.clone();
-                                            let uuid = uuid.clone();
-                                            let detail =
-                                                format!("{time} · {label} → {}", choice.label());
-                                            menu =
-                                                menu.item(PopupMenuItem::new(choice.label()).on_click(
-                                                    move |_, _, cx| {
-                                                        let _ = view.update(cx, |view, cx| {
-                                                            view.review_vote(
-                                                                uuid.clone(),
-                                                                Vote::Category(choice),
-                                                                detail.clone(),
-                                                            );
-                                                            cx.notify();
-                                                        });
-                                                    },
-                                                ));
-                                        }
-                                        menu.max_h(px(224.)).scrollable(true)
-                                    }),
+                                    .dropdown_menu_with_anchor(
+                                        gpui_kit::Anchor::TopCenter,
+                                        move |mut menu, _, _| {
+                                            for &choice in &choices {
+                                                let view = view.clone();
+                                                let uuid = uuid.clone();
+                                                let detail =
+                                                    format!("{time} · {label} → {}", choice.label());
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(choice.label()).on_click(
+                                                        move |_, _, cx| {
+                                                            let _ = view.update(cx, |view, cx| {
+                                                                view.review_vote(
+                                                                    uuid.clone(),
+                                                                    Vote::Category(choice),
+                                                                    detail.clone(),
+                                                                );
+                                                                cx.notify();
+                                                            });
+                                                        },
+                                                    ),
+                                                );
+                                            }
+                                            menu.max_h(px(224.)).scrollable(true)
+                                        },
+                                    ),
                             )
                         },
                     ),

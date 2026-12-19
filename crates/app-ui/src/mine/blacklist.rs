@@ -408,7 +408,7 @@ impl MainView {
             .small()
             .label("导入 / 导出")
             .icon(IconName::ChevronDown)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 let paste = weak.clone();
                 let import = weak.clone();
                 let copy = weak.clone();

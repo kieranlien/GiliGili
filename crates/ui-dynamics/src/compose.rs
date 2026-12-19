@@ -3,6 +3,7 @@ mod content;
 mod pickers;
 mod submit;
 
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::num::NonZeroU64;
 
 use app_core::{
@@ -301,7 +302,7 @@ impl ComposerView {
             .accessibility_label(format!("{label} · {current}"))
             .child(Icon::new(IconName::ChevronDown).size(px(12.)))
             .disabled(self.is_submitting())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 options.iter().fold(menu, |menu, &(value, title, disabled)| {
                     let view = view.clone();
                     menu.item(
@@ -348,7 +349,7 @@ impl ComposerView {
                             .font_weight(FontWeight::MEDIUM)
                             .child(account.name.clone()),
                     )
-                    .tooltip(move |window, cx| Tooltip::new(uid.clone()).build(window, cx)),
+                    .managed_tooltip(move |window, cx| Tooltip::new(uid.clone()).build(window, cx)),
             )
             .when(self.repost().is_none(), |row| {
                 row.child(
@@ -391,7 +392,7 @@ impl ComposerView {
             icon_button("dynamic-more-attachments", IconName::Plus, "更多附件")
                 .child(Icon::new(IconName::ChevronDown).size(px(11.)))
                 .disabled(self.is_submitting() || self.files.is_some())
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
                     if vote {
                         let view = view.clone();
                         menu =

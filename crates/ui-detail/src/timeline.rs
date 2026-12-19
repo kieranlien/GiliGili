@@ -519,7 +519,7 @@ impl DetailView {
         let video = self.timeline.video.clone();
         Some(
             self.menu_row(Button::new("video-chapters").label("视频分段"), "list-video", None, cx)
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                     for chapter in chapters.iter().filter(|chapter| chapter.start < duration) {
                         let start = chapter.start;
                         let view = view.clone();

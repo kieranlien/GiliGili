@@ -314,10 +314,7 @@ impl SearchFilters {
                     .accessibility_label(format!("{label} · {}", selection.label())),
                 Control::Sort => sort_select(id, &selection.label(), palette, cx),
             };
-            let anchor = match control {
-                Control::Filter(_) => Anchor::TopLeft,
-                Control::Sort => Anchor::TopRight,
-            };
+            let anchor = Anchor::TopCenter;
             let view = cx.weak_entity();
             let button = button.dropdown_menu_with_anchor(anchor, move |mut menu, _, _| {
                 menu = menu.scrollable(true).max_h(px(288.));

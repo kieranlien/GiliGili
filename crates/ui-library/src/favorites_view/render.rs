@@ -118,7 +118,7 @@ impl FavoritesView {
         more_button("favorite-actions")
             .h(CONTROL_HEIGHT)
             .disabled(self.busy() || self.panel.is_some())
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |menu, _, _| {
                 let sort_view = view.clone();
                 menu.item(PopupMenuItem::new("收藏夹排序").disabled(!sortable).on_click(
                     move |_, _, cx| {
@@ -152,7 +152,7 @@ impl FavoritesView {
             .dropdown_caret(true)
             .label(label)
             .disabled(self.busy())
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                 if searchable {
                     for order in FavoriteOrder::ALL {
                         let view = view.clone();
@@ -421,21 +421,24 @@ impl FavoritesView {
                         .small()
                         .label(follow_label(status))
                         .disabled(self.busy())
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for next in
-                                FollowStatus::FOLLOWING.into_iter().filter(|next| *next != status)
-                            {
-                                let view = view.clone();
-                                menu = menu.item(PopupMenuItem::new(follow_label(next)).on_click(
-                                    move |_, window, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.set_pgc_follow(season, status, next, window, cx);
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
+                        .dropdown_menu_with_anchor(
+                            gpui_kit::Anchor::TopCenter,
+                            move |mut menu, _, _| {
+                                for next in
+                                    FollowStatus::FOLLOWING.into_iter().filter(|next| *next != status)
+                                {
+                                    let view = view.clone();
+                                    menu = menu.item(PopupMenuItem::new(follow_label(next)).on_click(
+                                        move |_, window, cx| {
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.set_pgc_follow(season, status, next, window, cx);
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            },
+                        ),
                 )
             } else {
                 actions

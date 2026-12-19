@@ -438,7 +438,9 @@ mod tests {
         });
         let menu = ui::page::icon_button("comment-menu", IconName::Ellipsis, "更多")
             .debug_selector(|| "comment-menu".into())
-            .dropdown_menu(|menu, _, _| menu.item(PopupMenuItem::new("复制")))
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, |menu, _, _| {
+                menu.item(PopupMenuItem::new("复制"))
+            })
             .on_open_change(move |open, _, _| {
                 if *open {
                     clicks.borrow_mut().push("comment-menu");

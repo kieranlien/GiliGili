@@ -1,3 +1,6 @@
+#[cfg(all(test, debug_assertions))]
+mod placement_tests;
+
 pub mod export;
 
 use std::{

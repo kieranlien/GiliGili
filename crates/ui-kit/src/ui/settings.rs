@@ -4,13 +4,13 @@ use gpui_kit::{
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     component::{
-        ActiveTheme, Icon, IndexPath, Placement, Sizable, ThemeMode,
+        ActiveTheme, Icon, IndexPath, Sizable, ThemeMode,
         button::{Button, ButtonVariants},
         input::Input,
         searchable_list::{SearchableListItem, SearchableVec},
         select::{Select, SelectEvent, SelectState},
         switch::Switch,
-        tooltip::{Tooltip, tooltip_at},
+        tooltip::{ManagedTooltipExt, Tooltip},
     },
     div,
     prelude::*,
@@ -367,13 +367,27 @@ pub fn setting_label(
         .child(title.clone());
     if let Some(help) = help {
         let foreground = cx.theme().foreground;
-        text.id(title)
+        let hint = |help: SharedString| {
+            move |window: &mut Window, cx: &mut App| {
+                let help = help.clone();
+                Tooltip::element(move |_, _| {
+                    div().debug_selector(|| help.to_string()).child(help.clone())
+                })
+                .max_w(window.viewport_size().width - px(32.))
+                .build(window, cx)
+            }
+        };
+        div()
+            .id(title.clone())
             .group("setting-help")
             .flex()
             .items_center()
             .gap_1()
+            .min_w_0()
+            .child(text.id("label").min_w_0().managed_tooltip(hint(help.clone())))
             .child(
                 div()
+                    .id("help")
                     .debug_selector(|| format!("help-{help}"))
                     .flex()
                     .items_center()
@@ -381,16 +395,9 @@ pub fn setting_label(
                     .flex_none()
                     .text_color(foreground.alpha(0.4))
                     .group_hover("setting-help", move |style| style.text_color(foreground.alpha(0.8)))
-                    .child(Icon::new(IconName::Info).size(rems(12. / 14.))),
+                    .child(Icon::new(IconName::Info).size(rems(12. / 14.)))
+                    .managed_tooltip(hint(help)),
             )
-            .tooltip(move |window, cx| {
-                let help = help.clone();
-                Tooltip::element(move |_, _| {
-                    div().debug_selector(|| help.to_string()).child(help.clone())
-                })
-                .max_w(window.viewport_size().width - px(32.))
-                .build(window, cx)
-            })
             .into_any_element()
     } else {
         text.into_any_element()
@@ -508,9 +515,7 @@ pub fn segmented_control_with_clicks(
                 })
                 .child(div().min_w_0().truncate().child(label))
                 .when_some(tooltip, |tab, text| {
-                    tooltip_at(tab, Placement::Top, move |window, cx| {
-                        Tooltip::new(text).m_1().build(window, cx)
-                    })
+                    tab.managed_tooltip(move |window, cx| Tooltip::new(text).m_1().build(window, cx))
                 })
                 .on_click(move |event, window, cx| click(index, event, window, cx))
         }));
@@ -854,7 +859,11 @@ mod tests {
         assert!((label.center().y - icon.center().y).abs() <= px(0.5));
         assert!((status.center().y - control.center().y).abs() <= px(0.5));
         assert!(status.right() < control.left() && status.right() > control.left() - px(20.));
-        for target in [label.center(), point(label.right() - px(4.), label.top() + px(4.))] {
+        for target in [
+            label.center(),
+            point(label.right() - px(4.), label.top() + px(4.)),
+            icon.center(),
+        ] {
             for (position, visible) in [(row.center(), false), (target, true)] {
                 cx.simulate_mouse_move(position, None, Modifiers::default());
                 cx.run_until_parked();

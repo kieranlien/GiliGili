@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use app_core::{
     accounts::{Account, Identity},
     links::LinkTarget,
@@ -282,7 +283,7 @@ impl MessagesView {
                                     "会话操作",
                                 )
                                 .disabled(self.work.is_some())
-                                .dropdown_menu(menu),
+                                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, menu),
                             )
                     }))
             }))
@@ -792,7 +793,7 @@ impl MessagesView {
             })
             .when_some(local_time(message.timestamp), |bubble, time| {
                 let time = time.format("%Y-%m-%d %H:%M:%S").to_string();
-                bubble.tooltip(move |window, cx| Tooltip::new(time.clone()).build(window, cx))
+                bubble.managed_tooltip(move |window, cx| Tooltip::new(time.clone()).build(window, cx))
             })
             .child(self.message_body(Some((chat, message)), &message.body, cx));
         let bubble = if (key.is_some() || recall || report) && self.work.is_none() {

@@ -1420,7 +1420,7 @@ impl MainView {
                 let edit = edit.clone();
                 sort = Some(
                     sort_select("pgc-index-sort", &filter.selected_option().name, palette, cx)
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                             choices.menu(menu, &edit)
                         })
                         .into_any_element(),
@@ -1454,7 +1454,9 @@ impl MainView {
             visible.push((
                 position,
                 filter_select(("pgc-filter", index), selection, palette, cx)
-                    .dropdown_menu(move |menu, _, _| choices.menu(menu, &edit))
+                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
+                        choices.menu(menu, &edit)
+                    })
                     .into_any_element(),
             ));
         }
@@ -1462,7 +1464,7 @@ impl MainView {
         let more = (!hidden.is_empty()).then(|| {
             let edit = edit.clone();
             filter_select("pgc-more-filters", FilterSelection::More(hidden_active), palette, cx)
-                .dropdown_menu(move |mut menu, window, cx| {
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, window, cx| {
                     for (label, choices) in &hidden {
                         let choices = choices.clone();
                         let edit = edit.clone();
@@ -1715,7 +1717,7 @@ impl MainView {
                                         .child(
                                             hover_button("follow-menu", IconName::Ellipsis, "管理追番")
                                                 .dropdown_menu_with_anchor(
-                                                    Anchor::TopRight,
+                                                    Anchor::TopCenter,
                                                     view.follow_menu(item, kind, cx),
                                                 ),
                                         ),

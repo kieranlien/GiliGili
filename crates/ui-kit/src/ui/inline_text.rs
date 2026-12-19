@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -561,7 +562,8 @@ impl Element for TextElement {
                         if self.show_tooltips
                             && let Some(tooltip) = image.tooltip.clone()
                         {
-                            element = element.tooltip(move |window, cx| tooltip(palette, window, cx));
+                            element =
+                                element.managed_tooltip(move |window, cx| tooltip(palette, window, cx));
                         }
                         (element.into_any_element(), bounds)
                     }
@@ -571,7 +573,7 @@ impl Element for TextElement {
                             .id(("inline-image", image.offset))
                             .w(visible.size.width)
                             .h(visible.size.height)
-                            .tooltip(move |window, cx| tooltip(palette, window, cx));
+                            .managed_tooltip(move |window, cx| tooltip(palette, window, cx));
                         (hover.into_any_element(), visible)
                     }
                     _ => return None,

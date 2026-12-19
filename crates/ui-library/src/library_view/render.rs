@@ -89,7 +89,7 @@ impl LibraryView {
                         .label(label)
                         .dropdown_caret(true)
                         .disabled(self.actions.working())
-                        .dropdown_menu(move |menu, _, _| {
+                        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |menu, _, _| {
                             [(AddedOrder::Newest, "最近添加"), (AddedOrder::Oldest, "最早添加")]
                                 .into_iter()
                                 .fold(menu, |menu, (order, label)| {
@@ -152,7 +152,7 @@ impl LibraryView {
                 .label(labels[selected].clone())
                 .dropdown_caret(true)
                 .disabled(self.actions.working())
-                .dropdown_menu(move |menu, _, _| {
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |menu, _, _| {
                     categories.iter().zip(&labels).enumerate().fold(
                         menu,
                         |menu, (index, (category, label))| {
@@ -189,7 +189,7 @@ impl LibraryView {
         more_button("library-more")
             .h(CONTROL_HEIGHT)
             .disabled(self.actions.working() || self.entries().is_none())
-            .dropdown_menu(move |menu, _, _| match list {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |menu, _, _| match list {
                 LibraryList::History => {
                     let recording = match recording {
                         Ok(paused) => menu_item(
@@ -334,7 +334,7 @@ impl LibraryView {
         let folders = transfer.folders.clone();
         let view = cx.weak_entity();
         button
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                 for folder in &folders {
                     let view = view.clone();
                     let folder = folder.clone();
@@ -870,7 +870,7 @@ impl Render for LibraryView {
                 Button::new("history-login")
                     .ghost()
                     .label("切换同步账号")
-                    .dropdown_menu(move |mut menu, _, cx| {
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, cx| {
                         use app_core::accounts::{Purpose, Identity};
                         use ui_core::accounts::AccountChanges;
                         if let Ok(accounts) =

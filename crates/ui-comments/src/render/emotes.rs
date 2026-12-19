@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use app_core::comments::{EmoteChoice, EmotePackage, EmoteSize};
 use gpui_kit::{
     AnyElement, Context, Pixels, ScrollHandle, Window, component::tooltip::Tooltip, div, prelude::*, px,
@@ -89,7 +90,7 @@ impl CommentsView {
                     let preview = image.clone();
                     button
                         .accessibility_label(image.label.clone())
-                        .tooltip(move |_, cx| emote_preview(&preview, palette, cx))
+                        .managed_tooltip(move |_, cx| emote_preview(&preview, palette, cx))
                         .child(div().size(size).child(ui::emote::inline_image(
                             "emote",
                             ui::emote::inline_source(&image.url),
@@ -99,7 +100,7 @@ impl CommentsView {
                     let label = text.clone();
                     button
                         .accessibility_label(text.clone())
-                        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                        .managed_tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                         .child(div().min_w_0().truncate().child(text.clone()))
                 }
             };
@@ -114,7 +115,7 @@ impl CommentsView {
                 .px_0()
                 .justify_center()
                 .accessibility_label(package.name.clone())
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .managed_tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                 .when(active, |button| button.bg(palette.accent_fill(0.15)))
                 .map(|button| match &package.cover {
                     Some(url) => button.child(

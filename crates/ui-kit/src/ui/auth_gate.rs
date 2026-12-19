@@ -159,8 +159,8 @@ impl RenderOnce for AuthGateActions {
             ),
             Ok(accounts) => {
                 let notice = switch_error.read(cx).clone().map(|error| ("无法切换账号", error));
-                let switch = ui::button("auth-gate-switch", "切换已保存账号", true).dropdown_menu(
-                    move |menu, _, _| {
+                let switch = ui::button("auth-gate-switch", "切换已保存账号", true)
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |menu, _, _| {
                         accounts.iter().fold(menu, |menu, account| {
                             let uid = account.mid;
                             let switch_error = switch_error.clone();
@@ -181,8 +181,7 @@ impl RenderOnce for AuthGateActions {
                                 },
                             ))
                         })
-                    },
-                );
+                    });
                 (buttons.child(switch).child(settings), notice)
             }
             Err(error) => (

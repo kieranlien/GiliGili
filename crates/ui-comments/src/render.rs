@@ -1,5 +1,6 @@
 mod emotes;
 
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use app_core::{
@@ -741,7 +742,7 @@ impl CommentsView {
             .cursor_pointer()
             .role(gpui_kit::accesskit::Role::Button)
             .aria_label("沿引导线收起回复")
-            .tooltip(|window, cx| Tooltip::new("点击收起回复").build(window, cx))
+            .managed_tooltip(|window, cx| Tooltip::new("点击收起回复").build(window, cx))
             .on_click(cx.listener(|view, _, window, cx| view.close_panel(window, cx)))
             .child(
                 div()
@@ -1143,7 +1144,7 @@ impl CommentsView {
                     .id("comment-time")
                     .text_xs()
                     .font_features(ui::tabular_numbers())
-                    .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
+                    .managed_tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
                     .child(format!("· {}", format::timestamp_label(row.posted_at))),
             )
             .when_some(
@@ -1422,7 +1423,7 @@ impl CommentsView {
             menu
         };
         let menu_button = ui::page::icon_button("comment-menu", IconName::Ellipsis, "更多")
-            .dropdown_menu(menu.clone());
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, menu.clone());
         let menu_button = if is_reply {
             ui::page::RowActions::in_group(COMMENT_CARD)
                 .child(menu_button)
@@ -1524,7 +1525,7 @@ impl CommentsView {
                 }
                 None => button.child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(15.))),
             })
-            .tooltip({
+            .managed_tooltip({
                 let label = label.clone();
                 move |window, cx| Tooltip::new(label.clone()).build(window, cx)
             })

@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::{fs, path::PathBuf};
 
 use gpui_kit::{
@@ -52,7 +53,7 @@ impl SettingsView {
         let weak = cx.weak_entity();
         let customized = self.settings.offline_cache_path.is_some();
         let more = ui::page::icon_button("cache-path-options", IconName::Ellipsis, "目录操作")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, cx| {
                 let edit = weak.clone();
                 let reset = weak.clone();
                 menu.item(PopupMenuItem::new("手动输入路径").on_click(move |_, window, cx| {
@@ -93,7 +94,7 @@ impl SettingsView {
                     .max_w(rems(20.))
                     .whitespace_nowrap()
                     .text_ellipsis_middle()
-                    .tooltip(move |window, cx| {
+                    .managed_tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(location.clone()).build(window, cx)
                     }),
             )

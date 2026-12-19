@@ -491,7 +491,7 @@ impl DetailView {
         let owner = cx.weak_entity();
         self.tool_button("video-more", "ellipsis", "更多操作", false)
             .track_focus(focus)
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::BottomCenter, move |mut menu, _, cx| {
                 let Some(entity) = owner.upgrade() else {
                     return menu;
                 };

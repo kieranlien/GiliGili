@@ -1,3 +1,4 @@
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::{collections::HashMap, time::Duration};
 
 use app_core::streams::{CdnEndpoint, is_pcdn_host};
@@ -342,7 +343,9 @@ impl<'a> CdnLines<'a> {
                     .when_some(current.map(str::to_owned), |summary, host| {
                         summary
                             .aria_description(host.clone())
-                            .tooltip(move |window, cx| Tooltip::new(host.clone()).build(window, cx))
+                            .managed_tooltip(move |window, cx| {
+                                Tooltip::new(host.clone()).build(window, cx)
+                            })
                     }),
             )
             .child(

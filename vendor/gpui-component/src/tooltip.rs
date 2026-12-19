@@ -321,7 +321,7 @@ struct TooltipTrigger {
     bounds: Bounds<Pixels>,
 }
 
-pub(crate) trait ManagedTooltipExt:
+pub trait ManagedTooltipExt:
     StatefulInteractiveElement + crate::ElementExt + Sized
 {
     fn managed_tooltip(
@@ -424,11 +424,8 @@ pub(crate) trait ManagedTooltipExt:
                             let build = build_tooltip.clone();
                             let request = BaseTooltipRequest::new(bounds, move |window, cx| {
                                 build(window, cx)
-                            });
-                            let request = match preferred_placement {
-                                Some(placement) => request.with_placement(placement),
-                                None => request,
-                            };
+                            })
+                            .with_placement(preferred_placement.unwrap_or(Placement::Bottom));
                             let request = match show_delay {
                                 Some(delay) => request.with_show_delay(delay),
                                 None => request,

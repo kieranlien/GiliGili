@@ -259,7 +259,7 @@ impl DynamicsView {
                     .group_hover("dynamic-post", |bar| bar.opacity(1.))
                     .child(
                         ui::page::icon_button("dynamic-more", IconName::Ellipsis, "更多")
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, cx| {
                                 let Some(view) = view.upgrade() else { return menu };
                                 view.update(cx, |view, cx| view.post_menu(menu, &snapshot, cx))
                             }),

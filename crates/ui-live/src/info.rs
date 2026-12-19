@@ -187,7 +187,7 @@ impl LiveView {
         let view = cx.weak_entity();
         let address = self.url();
         room_tool_button("live-room-more", "more-horiz", "更多操作").dropdown_menu_with_anchor(
-            Anchor::TopRight,
+            Anchor::TopCenter,
             move |menu, _, _| {
                 let address = address.clone();
                 let view = view.clone();
@@ -314,7 +314,7 @@ impl LiveView {
         let address = card.url.clone();
         let text = format!("{}\n{}", card.title, card.url);
         room_tool_button("live-share", "share-ios", "分享").dropdown_menu_with_anchor(
-            Anchor::TopRight,
+            Anchor::TopCenter,
             move |menu, _, _| {
                 let address = address.clone();
                 let text = text.clone();

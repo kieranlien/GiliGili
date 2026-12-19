@@ -141,7 +141,7 @@ impl DetailView {
             .small()
             .outline()
             .label(label.to_owned())
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
                 for (index, label) in &tracks {
                     let (index, view, video) = (*index, view.clone(), video.clone());
                     menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {

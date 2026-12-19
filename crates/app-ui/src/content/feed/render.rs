@@ -688,7 +688,7 @@ impl MainView {
                     .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
                     .children(card.danmaku.map(|count| layout.metric(IconName::Captions, count)))
                     .child(layout.more_button("feed-card-more").dropdown_menu_with_anchor(
-                        Anchor::TopRight,
+                        Anchor::TopCenter,
                         self.card_menu_items(feed, shared.clone(), true, cx),
                     )),
             );
