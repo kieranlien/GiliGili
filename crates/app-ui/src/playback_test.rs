@@ -36,7 +36,7 @@ async fn measure(
             }
             #[cfg(target_os = "macos")]
             if let Some(root) = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
-                check_picture(PathBuf::from(root), cx).await?;
+                return check_picture(PathBuf::from(root), cx).await;
             }
             check_audio_shortcuts(&main, &detail, cx).await?;
             return check_episode_shortcuts(&main, cx).await;

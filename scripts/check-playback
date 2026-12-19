@@ -12,10 +12,11 @@ check_audio() {
 }
 
 if [[ $1 == --macos ]]; then
-    export GILIGILI_PLAYBACK_OUTPUT="$results"
-    cargo test --profile ci --locked -p giligili --features playback-test --test playback -- --controls "$tmp/test.mp4" \
-        2>&1 | tee "$results/controls.log"
+    controls=(cargo test --profile ci --locked -p giligili --features playback-test --test playback -- --controls "$tmp/test.mp4")
+    unset GILIGILI_PLAYBACK_OUTPUT
+    GILIGILI_PLAYBACK_OUTPUT="$results" "${controls[@]}" 2>&1 | tee "$results/capture.log"
     check_audio
+    "${controls[@]}" 2>&1 | tee "$results/controls.log"
     exit 0
 fi
 
