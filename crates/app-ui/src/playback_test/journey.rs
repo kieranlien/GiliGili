@@ -120,7 +120,7 @@ pub(crate) fn track_cover(element: gpui::Div, target: &app_core::feed::CardTarge
 }
 
 async fn home(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, MouseMoveEvent, PlatformInput, px};
+    use gpui::px;
     let deadline = Instant::now() + Duration::from_secs(5);
     cx.update(|_, cx| cx.set_global(Covers::default()))?;
     let (visit, offset, id, position) = loop {
@@ -151,31 +151,8 @@ async fn home(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpui_
             return Err(io::Error::other("首页未显示测试卡片").into());
         }
     };
-    cx.update(|window, cx| {
-        cx.remove_global::<Covers>();
-        window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
-    })?;
+    cx.update(|_, cx| cx.remove_global::<Covers>())?;
+    super::click(position, cx)?;
     draw_frame(cx).await?;
     main.update_in(cx, |main, window, cx| {
         let Route::Detail { view, .. } = main.history.current() else {

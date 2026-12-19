@@ -71,6 +71,13 @@ pub struct ControlSample {
 }
 
 impl DetailView {
+    pub fn sampled_volume(&self) -> (u16, bool) {
+        (
+            self.player_volume().level,
+            self.control_menu.is_open_for(super::chrome::ControlPanel::Volume),
+        )
+    }
+
     pub fn sample_controls(&self, window: &Window, cx: &gpui_kit::App) -> ControlSample {
         ControlSample {
             timeline: self.slider.read(cx).bounds(),

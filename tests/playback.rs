@@ -75,7 +75,7 @@ fn generate(file: &Path, source: &str, seconds: &str) -> Result<()> {
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:sample_rate=48000",
+            "anullsrc=r=48000:cl=mono",
             "-t",
             seconds,
             "-c:v",
@@ -107,7 +107,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
         });
         match mode {
             Mode::Metrics => generate(&file, "testsrc2=size=1920x1080:rate=60", "15")?,
-            Mode::Controls => generate(&file, "testsrc2=size=320x180:rate=30", "5")?,
+            Mode::Controls => generate(&file, "testsrc2=size=320x180:rate=30", "15")?,
             Mode::Journey => {
                 let second = root.path().join("second.mp4");
                 generate(&file, "testsrc2=size=320x180:rate=30", "20")?;
@@ -162,13 +162,13 @@ fn worker(input: Input) -> Result<()> {
         }
         Input::Online(id) => id.to_string(),
     };
-    let journey = matches!(input, Input::Journey(..));
+    let offline_ui = matches!(input, Input::Journey(..) | Input::Controls(_));
     playback_test::run(
         backup::LocalFiles,
         media_mpv::MpvBackend::default().with_relay(adapter::playback_relay),
         move |prefs| {
             let mut prefs = prefs.clone();
-            if journey {
+            if offline_ui {
                 prefs.proxy = app_core::network::ProxyMode::Manual("http://127.0.0.1:1".parse()?);
                 prefs.retry_count = 0;
             }
@@ -180,7 +180,7 @@ fn worker(input: Input) -> Result<()> {
                 offline::LocalFiles,
             )
             .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory());
-            if journey {
+            if offline_ui {
                 seed_home(&app)?;
             }
             Ok(app)
