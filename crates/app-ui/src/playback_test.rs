@@ -515,24 +515,6 @@ async fn check_audio_shortcuts(
     .await?;
     key(PLAYBACK_SPACE, cx)?;
     wait_for_audio(detail, cx, "设置页空格继续", |s| s.phase == Phase::Playing).await?;
-    #[cfg(target_os = "macos")]
-    if let Some(path) = std::env::var_os("GG_SIDEBAR_PROOF") {
-        let path = PathBuf::from(path);
-        for state in ["on", "off"] {
-            if state == "off" {
-                let close = cx.update(|window, _| {
-                    let size = window.viewport_size();
-                    point(size.width - px(26.),size.height - px(24.))
-                })?;
-                click(close, cx)?;
-            }
-            for _ in 0..14 { draw_frame(cx).await?; }
-            assert_eq!(main.read_with(cx, |main, cx| main.background_audio(cx).is_some())?, state == "on");
-            let image = cx.update(|window, _| window.render_to_image())??;
-            image.save(path.with_extension(format!("{state}.png")))?;
-        }
-        return Ok(());
-    }
     let rate = |cx: &mut AsyncWindowContext| {
         detail.read_with(cx, |view, _| view.background_audio().and_then(|audio| audio.rate))
     };
