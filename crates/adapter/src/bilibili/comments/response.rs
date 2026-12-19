@@ -465,6 +465,13 @@ fn decode_message(message: &str) -> String {
             decoded.push_str(part);
         }
     }
+    if decoded.len() < message.len() {
+        for marker in ["<br />\r\n", "&lt;br /&gt;\r\n"] {
+            if message.contains(marker) {
+                decoded = decoded.replace(marker, "\n");
+            }
+        }
+    }
     decoded
 }
 
@@ -494,6 +501,9 @@ mod tests {
                 "&amp;#36393;&amp;#27004;&amp;#19979;&amp;#12290;&amp;#12290;",
                 "踩楼下。。",
             ),
+            (3815, "&#12290;<br />\r\n &#37027;", "。\n 那"),
+            (3815, "&amp;#12290;&lt;br /&gt;\r\n &amp;#37027;", "。\n 那"),
+            (43, "示例 <br />\r\n &lt;br /&gt;\r\n", "示例 <br />\r\n &lt;br /&gt;\r\n"),
             (
                 42,
                 "A &amp; B &#0; &#55296; &#1114112; &#123",
