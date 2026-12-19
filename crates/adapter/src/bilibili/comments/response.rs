@@ -82,8 +82,8 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
             ))
         })
         .collect();
-    let message = content["message"].as_str().unwrap_or_default();
-    let commercial = commercial_url(message)
+    let message = decode_message(content["message"].as_str().unwrap_or_default());
+    let commercial = commercial_url(&message)
         || object_entries(&content["jump_url"]).any(|(_, link)| {
             let extra = &link["extra"];
             [&link["pc_url"], &link["app_url"], &link["url"], link]
@@ -111,7 +111,7 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
             vip: number(&member["vip"]["vipStatus"]) == Some(1),
             verified: number(&member["official_verify"]["type"]).is_some(),
         },
-        message: message.into(),
+        message,
         posted_at: number(&value["ctime"]).unwrap_or_default(),
         ip_location: text(&value["reply_control"]["location"])
             .map(str::trim)
@@ -445,6 +445,29 @@ fn public_url(text: &str) -> Option<Url> {
     Some(url)
 }
 
+fn decode_message(message: &str) -> String {
+    let Some((prefix, rest)) = message.split_once('&') else {
+        return message.to_owned();
+    };
+    let mut decoded = String::with_capacity(message.len());
+    decoded.push_str(prefix);
+    for part in rest.split('&') {
+        if let Some(entity) = part.strip_prefix('#').or_else(|| part.strip_prefix("amp;#"))
+            && let Some((digits, suffix)) = entity.split_once(';')
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && let Some(ch) = digits.parse().ok().and_then(char::from_u32)
+            && !ch.is_control()
+        {
+            decoded.push(ch);
+            decoded.push_str(suffix);
+        } else {
+            decoded.push('&');
+            decoded.push_str(part);
+        }
+    }
+    decoded
+}
+
 fn commercial_url(text: &str) -> bool {
     text.contains("//gaoneng.bilibili.com/tetris")
         || text
@@ -457,6 +480,30 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn decodes_legacy_comment_entities_from_detail_and_thread() {
+        for (id, message, expected) in [
+            (
+                3812,
+                "&#21673;&#21704;&#21704;&#21704;&#12290;&#12290;&#25250;- -&#36825;&#28784;&#24120;&#22909;&#12290;&#12290;",
+                "咩哈哈哈。。抢- -这灰常好。。",
+            ),
+            (
+                3813,
+                "&amp;#36393;&amp;#27004;&amp;#19979;&amp;#12290;&amp;#12290;",
+                "踩楼下。。",
+            ),
+            (
+                42,
+                "A &amp; B &#0; &#55296; &#1114112; &#123",
+                "A &amp; B &#0; &#55296; &#1114112; &#123",
+            ),
+        ] {
+            let comment = reply(&json!({ "rpid": id, "content": { "message": message } })).unwrap();
+            assert_eq!(comment.message, expected);
+        }
+    }
 
     #[test]
     fn maps_optional_ip_location_for_comments_and_replies() {
