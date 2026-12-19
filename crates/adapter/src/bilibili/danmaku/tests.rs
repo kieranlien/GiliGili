@@ -353,6 +353,13 @@ fn handles_stationary_and_malformed_paths() {
 }
 
 #[test]
+fn mixed_coordinates_preserve_the_absolute_axis_and_do_not_reanchor() {
+    let motion = parse_advanced(r#"[0.99,0,1,2,"text",0,0,10,0.95,1000]"#).unwrap();
+    assert_eq!(motion.sample(0., [400., 200.], [80., 25.]).0, [396., 0.]);
+    assert_eq!(motion.sample(1., [400., 200.], [80., 25.]).0, [10., 190.]);
+}
+
+#[test]
 fn anchors_relative_text_at_edges_on_resize() {
     let motion = parse_advanced(r#"[0.95,"0.9",1,2,"text"]"#).unwrap();
     assert_eq!(motion.sample(0., [400., 200.], [80., 25.]).0, [300., 155.]);

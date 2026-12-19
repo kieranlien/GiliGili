@@ -135,8 +135,11 @@ impl Advanced {
         let progress = if self.ease_in { t * t } else { t * (2. - t) };
         let offset = match &self.trajectory {
             Trajectory::Line { from, to } => std::array::from_fn(|axis| {
-                let resolve = |value: Coordinate| value.resolve(viewport[axis], text[axis]);
-                interpolate(resolve(from[axis]), resolve(to[axis]), progress)
+                let resolve = |point: &[Coordinate; 2]| {
+                    let anchor = matches!(point, [Coordinate::Relative(_), Coordinate::Relative(_)]);
+                    point[axis].resolve(viewport[axis], if anchor { text[axis] } else { 0. })
+                };
+                interpolate(resolve(from), resolve(to), progress)
             }),
             Trajectory::Path(path) => path.sample(progress),
         };

@@ -592,6 +592,20 @@ impl Layout {
             }
         }
         self.preload(window, cx);
+        let mut pending = SmallVec::<[_; 8]>::new();
+        pending.extend(self.advanced.iter_mut().filter_map(|entry| entry.text.pending()));
+        let mut upcoming = 0;
+        for (_, text) in &mut self.prepared {
+            if let Some(text) = text {
+                pending.extend(text.pending());
+            } else {
+                upcoming += 1;
+            }
+        }
+        let remaining = pending.len() + upcoming;
+        for (index, artwork) in pending.into_iter().enumerate() {
+            artwork.start(window, cx, remaining - index);
+        }
     }
 
     fn regular(&mut self, index: usize, window: &Window) -> Option<Item> {
@@ -808,13 +822,14 @@ impl DrawCue<'_> {
         cx: &mut App,
     ) {
         let Placement { origin, opacity } = self.placement;
-        let text_bounds = match self.text {
+        match self.text {
             DrawText::Regular { text, .. } => {
                 if opacity <= 0.
                     || origin.x >= viewport.right()
                     || origin.x + text.width <= viewport.left()
                     || origin.y >= viewport.bottom()
                     || origin.y + text.height <= viewport.top()
+                    || mask.is_some_and(|mask| mask.overlaps(text.bounds(origin)))
                 {
                     #[cfg(target_os = "macos")]
                     if let raster::Bitmap::Visible(line) = &text.bitmap {
@@ -822,19 +837,12 @@ impl DrawCue<'_> {
                     }
                     return;
                 }
-                text.bounds(origin)
             }
-            DrawText::Advanced(_) if opacity <= 0. => return,
-            DrawText::Advanced(text) => text.bounds(origin),
-        };
-        if mask.is_some_and(|mask| mask.overlaps(text_bounds)) {
-            #[cfg(target_os = "macos")]
-            if let DrawText::Regular { text, .. } = self.text
-                && let raster::Bitmap::Visible(line) = &text.bitmap
-            {
-                line.park(window);
+            DrawText::Advanced(text) => {
+                if opacity <= 0. || mask.is_some_and(|mask| text.overlaps(origin, mask)) {
+                    return;
+                }
             }
-            return;
         }
         let mut paint = |window: &mut Window| match self.text {
             DrawText::Regular { text, stable_glyphs } => {

@@ -2,13 +2,14 @@ use std::{cell::OnceCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{App, AppContext, Bounds, Entity, Global, Pixels, RenderImage, Window};
 
-const MAX_IMAGES: usize = 32;
+const MAX_IMAGES: usize = super::MAX_PREPARED_ADVANCED;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct Budget {
     entries: usize,
     bytes: usize,
+    waiting: Vec<gpui::EntityId>,
 }
 
 impl Global for Budget {}
@@ -34,6 +35,9 @@ pub(super) struct Artwork {
     #[cfg(target_os = "macos")]
     family: String,
     pub(super) bounds: Bounds<Pixels>,
+    tile: Bounds<Pixels>,
+    step: gpui::Point<Pixels>,
+    count: usize,
     image: Rc<OnceCell<Option<Arc<RenderImage>>>>,
     lease: Option<Entity<gpui::Task<()>>>,
 }
@@ -157,6 +161,9 @@ impl Artwork {
         Self {
             source,
             bounds,
+            tile: bounds,
+            step: Default::default(),
+            count: 1,
             #[cfg(target_os = "macos")]
             family: _family.to_owned(),
             image: Rc::default(),
@@ -164,29 +171,51 @@ impl Artwork {
         }
     }
 
-    pub(super) fn start(&mut self, window: &Window, cx: &mut App) -> bool {
+    pub(super) fn repeated(mut self, step: gpui::Point<Pixels>, count: usize) -> Self {
+        self.step = step;
+        self.count = count;
+        self.bounds = self.tile.union(&(self.tile + step * (count - 1) as f32));
+        self
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.lease.is_none()
+    }
+
+    pub(super) fn start(&mut self, window: &Window, cx: &mut App, remaining: usize) -> bool {
+        let view = window.current_view();
+        let budget = cx.default_global::<Budget>();
+        let slots = remaining.min(MAX_IMAGES - budget.entries).max(1);
+        let pixels = ((MAX_BYTES - budget.bytes) / (4 * slots)) as f32;
         let scale = window.scale_factor() * gpui::SMOOTH_SVG_SCALE_FACTOR;
-        let width = f32::from(self.bounds.size.width) * scale;
-        let height = f32::from(self.bounds.size.height) * scale;
+        let width = f32::from(self.tile.size.width) * scale;
+        let height = f32::from(self.tile.size.height) * scale;
+        let minimum = (width * height).min(1024.);
         let ratio = (MAX_RASTER_SIDE / width.max(height))
-            .min((MAX_RASTER_PIXELS / (width * height)).sqrt())
+            .min((pixels.min(MAX_RASTER_PIXELS) / (width * height)).sqrt())
             .min(1.);
         let width = (width * ratio).floor().max(1.) as i32;
         let height = (height * ratio).floor().max(1.) as i32;
         let bytes = width as usize * height as usize * 4;
-        let source = std::mem::take(&mut self.source);
-        if !cx.default_global::<Budget>().reserve(bytes) {
+        if pixels < minimum || !budget.reserve(bytes) {
+            if !budget.waiting.contains(&view) {
+                budget.waiting.push(view);
+            }
             return false;
         }
+        let source = std::mem::take(&mut self.source);
         let renderer = cx.svg_renderer();
         #[cfg(target_os = "macos")]
         let family = std::mem::take(&mut self.family);
         let image = self.image.clone();
-        let view = window.current_view();
         self.lease = Some(cx.new(|cx| {
             let released = image.clone();
             cx.on_release(move |_, cx| {
-                cx.global_mut::<Budget>().release(bytes);
+                let budget = cx.global_mut::<Budget>();
+                budget.release(bytes);
+                for view in std::mem::take(&mut budget.waiting) {
+                    gpui::App::notify(cx, view);
+                }
                 if let Some(image) = released.get().and_then(Clone::clone) {
                     cx.defer(move |cx| cx.drop_image(image, None));
                 }
@@ -219,6 +248,37 @@ impl Artwork {
         true
     }
 
+    pub(super) fn tiles(
+        &self,
+        origin: gpui::Point<Pixels>,
+        clip: Bounds<Pixels>,
+    ) -> impl Iterator<Item = Bounds<Pixels>> {
+        let tile = self.tile + origin;
+        let mut range = 0..self.count;
+        for (start, end, low, high, step) in [
+            (tile.left(), tile.right(), clip.left(), clip.right(), self.step.x),
+            (tile.top(), tile.bottom(), clip.top(), clip.bottom(), self.step.y),
+        ] {
+            if step != gpui::px(0.) {
+                let a = (low - end) / step;
+                let b = (high - start) / step;
+                range.start = range.start.max(a.min(b).ceil() as usize);
+                range.end = range.end.min((a.max(b).floor() + 1.) as usize);
+            }
+        }
+        range
+            .map(move |index| tile + self.step * index as f32)
+            .filter(move |bounds| bounds.intersects(&clip))
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn uploaded(&self, window: &Window) -> bool {
+        self.image
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(|image| window.has_image_atlas_entry(image))
+    }
+
     pub(super) fn failed(&self) -> bool {
         matches!(self.image.get(), Some(None))
     }
@@ -227,11 +287,16 @@ impl Artwork {
         let Some(Some(image)) = self.image.get() else {
             return false;
         };
-        let bounds = Bounds::new(origin + self.bounds.origin, self.bounds.size);
-        !bounds.intersects(&window.content_mask().bounds)
-            || window
+        let mask = window.content_mask().bounds;
+        for bounds in self.tiles(origin, mask) {
+            if window
                 .paint_image(bounds, bounds, Default::default(), image.clone(), 0, false)
-                .is_ok()
+                .is_err()
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -240,6 +305,19 @@ mod tests {
     use super::*;
     use crate::ui::player::danmaku::vip_color;
     use gpui_kit::{point, px, rgb};
+
+    #[test]
+    fn clipped_tiles_follow_reversed_diagonals_and_skip_empty_corners() {
+        let square = |x, y| Bounds::new(point(px(x), px(y)), gpui::size(px(8.), px(8.)));
+        let art =
+            Artwork::new(String::new(), square(0., 0.), "").repeated(point(px(-10.), px(-10.)), 25);
+        let origin = point(px(240.), px(240.));
+        assert!((art.bounds + origin).intersects(&square(0., 200.)));
+        assert_eq!(art.tiles(origin, square(0., 200.)).count(), 0);
+        for at in [0., 120., 240.] {
+            assert_eq!(art.tiles(origin, square(at, at)).collect::<Vec<_>>(), [square(at, at)]);
+        }
+    }
 
     #[test]
     fn artwork_budget_reuses_only_released_capacity() {
@@ -270,7 +348,7 @@ mod tests {
                         if let Some(artwork) = artwork {
                             let mut artwork = artwork.borrow_mut();
                             if artwork.lease.is_none() {
-                                assert!(artwork.start(window, cx));
+                                assert!(artwork.start(window, cx, 1));
                             }
                             artwork.paint(Default::default(), window);
                         }

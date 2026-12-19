@@ -1,4 +1,4 @@
-use std::{cell::RefCell, fmt::Write as _, num::NonZeroU32};
+use std::{fmt::Write as _, num::NonZeroU32};
 
 use app_core::danmaku::Advanced;
 use gpui::{Radians, Size, TransformationMatrix};
@@ -33,6 +33,7 @@ fn advanced_font(requested: Option<&str>, installed: &[String], fallback: &Font)
     });
     Font {
         family: family.map_or_else(|| fallback.family.clone(), |name| name.clone().into()),
+        weight: gpui::FontWeight::BOLD,
         ..fallback.clone()
     }
 }
@@ -40,23 +41,19 @@ fn advanced_font(requested: Option<&str>, installed: &[String], fallback: &Font)
 pub(super) enum AdvancedText {
     Plain(Text),
     Vector(Box<VectorText>),
+    Hidden([f32; 2]),
 }
 
 impl AdvancedText {
     pub(super) fn extent(&self) -> [f32; 2] {
         match self {
+            Self::Hidden(extent) => *extent,
             Self::Plain(text) => [text.width.into(), text.height.into()],
-            Self::Vector(text) => [text.fallback.width.into(), text.fallback.height.into()],
+            Self::Vector(text) => text.extent,
         }
     }
 
-    pub(super) fn new(
-        cue: &Cue,
-        motion: &Advanced,
-        fallback: &Font,
-        window: &Window,
-        cx: &mut App,
-    ) -> Self {
+    pub(super) fn new(cue: &Cue, motion: &Advanced, fallback: &Font, window: &Window, cx: &App) -> Self {
         let installed = cx
             .try_global::<InterfaceFonts>()
             .map_or(&[][..], InterfaceFonts::installed_families);
@@ -97,54 +94,121 @@ impl AdvancedText {
         };
         let transformed = motion.rotation != 0. || motion.horizontal_scale != 1.;
         let opaque = motion.alpha == (1., 1.);
-        if !text.parts.is_empty()
-            && (transformed
-                || (!opaque && motion.outline && !text.parts.iter().any(TextPart::has_emoji)))
-        {
-            let mut artwork = vector_artwork(&text, motion, &font, cue.color);
-            if artwork.start(window, cx) {
-                return Self::Vector(Box::new(VectorText {
-                    fallback: text,
-                    artwork,
-                    fade: Default::default(),
-                }));
-            }
+        let extent = [text.width.into(), text.height.into()];
+        if motion.horizontal_scale.abs() < f32::EPSILON || text.parts.is_empty() {
+            return Self::Hidden(extent);
+        }
+        if transformed || (!opaque && motion.outline && !text.parts.iter().any(TextPart::has_emoji)) {
+            let artwork = vector_artwork(&text, motion, &font, cue.color);
+            return Self::Vector(Box::new(VectorText {
+                extent,
+                fallback: (!transformed).then_some(text),
+                artwork,
+            }));
         }
         Self::Plain(text)
+    }
+
+    pub(super) fn pending(&mut self) -> Option<&mut Artwork> {
+        match self {
+            Self::Vector(text) if text.artwork.pending() => Some(&mut text.artwork),
+            _ => None,
+        }
     }
 
     pub(super) fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
         match self {
             Self::Plain(text) => text.bounds(origin),
-            Self::Vector(text) if text.artwork.failed() => text.fallback.bounds(origin),
-            Self::Vector(text) => {
-                Bounds::new(origin + text.artwork.bounds.origin, text.artwork.bounds.size)
-            }
+            Self::Hidden(_) => Bounds::default(),
+            Self::Vector(text) if text.artwork.failed() => text
+                .fallback
+                .as_ref()
+                .map_or_else(Bounds::default, |text| text.bounds(origin)),
+            Self::Vector(text) => text.artwork.bounds + origin,
+        }
+    }
+
+    pub(super) fn overlaps(&self, origin: Point<Pixels>, mask: &super::VisibleMask<'_>) -> bool {
+        match self {
+            Self::Vector(text) if !text.artwork.failed() => text
+                .artwork
+                .tiles(origin, mask.viewport)
+                .any(|tile| mask.overlaps(tile)),
+            _ => mask.overlaps(self.bounds(origin)),
         }
     }
 
     pub(super) fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &mut App) {
-        match self {
-            Self::Plain(text) => text.paint(origin, opacity, false, window),
-            Self::Vector(text) if text.artwork.failed() => {
-                text.fallback.paint(origin, opacity, false, window)
+        let bounds = self.bounds(origin);
+        if opacity <= 0. || !bounds.intersects(&window.content_mask().bounds) {
+            return;
+        }
+        let paint = |window: &mut Window| match self {
+            Self::Hidden(_) => (),
+            Self::Plain(text) => text.paint(origin, 1., false, window),
+            Self::Vector(text) => {
+                if text.artwork.failed() {
+                    if let Some(fallback) = &text.fallback {
+                        fallback.paint(origin, 1., false, window);
+                    }
+                } else {
+                    text.artwork.paint(origin, window);
+                }
             }
-            Self::Vector(text) => text.paint(origin, opacity, window, cx),
+        };
+        if opacity >= 1. {
+            paint(window);
+        } else {
+            let mut fade = gpui::Interactivity::default();
+            fade.base_style.opacity = Some(opacity);
+            fade.paint(None, None, bounds, None, window, cx, |_, window, _| paint(window));
         }
     }
 }
 
 pub(super) struct VectorText {
-    fallback: Text,
+    extent: [f32; 2],
+    fallback: Option<Text>,
     artwork: Artwork,
-    fade: RefCell<gpui::Interactivity>,
+}
+
+fn repeated_glyph<'a>(text: &Text, label: &'a str) -> Option<(&'a str, usize)> {
+    let [part] = text.parts.as_slice() else {
+        return None;
+    };
+    let [run] = part.line.runs.as_slice() else {
+        return None;
+    };
+    let count = run.glyphs.len();
+    if count < 2 || part.gradient_width.is_some() {
+        return None;
+    }
+    let first = label.chars().next()?;
+    let advance = part.line.width / count as f32;
+    let glyph = &run.glyphs[0];
+    if glyph.is_emoji
+        || advance <= px(0.)
+        || label.len() != first.len_utf8() * count
+        || !label.chars().all(|c| c == first)
+        || !run.glyphs.iter().enumerate().all(|(index, g)| {
+            g.id == glyph.id
+                && g.index == index * first.len_utf8()
+                && g.position.y == px(0.)
+                && (g.position.x - advance * index as f32).abs() < px(0.01)
+        })
+    {
+        return None;
+    }
+    Some((&label[..first.len_utf8()], count))
 }
 
 fn vector_artwork(text: &Text, motion: &Advanced, font: &Font, color: u32) -> Artwork {
     let part = &text.parts[0];
     let edge = part.edge;
     let font_size = f32::from(part.line.font_size);
-    let extent = [f32::from(text.width), f32::from(text.height)];
+    let repeat = repeated_glyph(text, &motion.text);
+    let count = repeat.map_or(1, |(_, count)| count);
+    let extent = [f32::from(text.width) / count as f32, f32::from(text.height)];
     let padding = (font_size * 0.2).ceil();
     let width = (extent[0] + padding * 2.).ceil();
     let height = (extent[1] + padding * 2.).ceil();
@@ -152,6 +216,7 @@ fn vector_artwork(text: &Text, motion: &Advanced, font: &Font, color: u32) -> Ar
     let transform = TransformationMatrix::unit()
         .rotate(Radians(motion.rotation.to_radians()))
         .scale(size(motion.horizontal_scale, 1.));
+    let step = transform.apply(point(px(extent[0]), px(0.)));
     let offset = transform.apply(point(px(-padding), px(-padding)));
     let transform = TransformationMatrix {
         translation: [offset.x.into(), offset.y.into()],
@@ -159,9 +224,10 @@ fn vector_artwork(text: &Text, motion: &Advanced, font: &Font, color: u32) -> Ar
     };
     let bounds = transformed_bounds(canvas, transform).dilate(px(edge.padding()));
     let mut lines = String::new();
-    for (line, part) in motion.text.lines().zip(&text.parts) {
+    let label = repeat.map_or(motion.text.as_str(), |(glyph, _)| glyph);
+    for (line, part) in label.lines().zip(&text.parts) {
         let baseline = f32::from(part.offset.y) + padding;
-        let length = part.line.width;
+        let length = part.line.width / count as f32;
         let label = escape(&line.replace(char::is_control, " "));
         let _ = write!(
             lines,
@@ -191,25 +257,7 @@ fn vector_artwork(text: &Text, motion: &Advanced, font: &Font, color: u32) -> Ar
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}"><defs>{gradient}<g id="label" transform="matrix({a} {b} {c} {d} {x} {y})" font-family="{family}, sans-serif" font-size="{font_size}" font-weight="{weight}" xml:space="preserve">{lines}</g></defs>{effects}<use xlink:href="#label" fill="{fill}"/></svg>"##
     );
-    Artwork::new(svg, bounds, &font.family)
-}
-
-impl VectorText {
-    fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &mut App) {
-        let bounds = self.artwork.bounds + origin;
-        if opacity <= 0. || !bounds.intersects(&window.content_mask().bounds) {
-            return;
-        }
-        if opacity >= 1. {
-            self.artwork.paint(origin, window);
-        } else {
-            let mut fade = self.fade.borrow_mut();
-            fade.base_style.opacity = Some(opacity);
-            fade.paint(None, None, bounds, None, window, cx, |_, window, _| {
-                self.artwork.paint(origin, window);
-            });
-        }
-    }
+    Artwork::new(svg, bounds, &font.family).repeated(step, count)
 }
 
 fn transformed_bounds(canvas: Size<Pixels>, transform: TransformationMatrix) -> Bounds<Pixels> {
@@ -228,6 +276,8 @@ fn transformed_bounds(canvas: Size<Pixels>, transform: TransformationMatrix) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
 
     fn sample_motion() -> Advanced {
         use app_core::danmaku::{Coordinate, Layer, Trajectory};
@@ -247,6 +297,103 @@ mod tests {
             outline: true,
             rotation: 225.,
             horizontal_scale: 1.,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    struct Fan(Rc<RefCell<super::super::Layout>>);
+
+    #[cfg(target_os = "macos")]
+    impl Fan {
+        fn new() -> Self {
+            let mut layout = super::super::tests::layout();
+            layout.font = gpui::font("PingFang SC");
+            layout.cues = Arc::new(
+                (220..360)
+                    .step_by(5)
+                    .chain([270, 270, 325, 330, 345, 350, 355, 0])
+                    .enumerate()
+                    .map(|(index, angle)| {
+                        let mut cue = super::super::tests::fading_vip();
+                        cue.position = 96.;
+                        cue.font_size = NonZeroU32::new(44);
+                        cue.colorful = false;
+                        cue.color = if index <= 10 {
+                            0x222222
+                        } else if index == 28 {
+                            0x9b9b9b
+                        } else {
+                            0xffffff
+                        };
+                        let mut motion = sample_motion();
+                        motion.rotation = angle as f32;
+                        motion.layer.order = index;
+                        cue.advanced = Some(Arc::new(motion));
+                        cue
+                    })
+                    .collect(),
+            );
+            Self(Rc::new(RefCell::new(layout)))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl gpui::Render for Fan {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::Styled;
+            let fan = self.0.clone();
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    let mut layout = fan.borrow_mut();
+                    layout.update(100.5, None, window, cx);
+                    for cue in layout.draw_cues(bounds, false) {
+                        cue.paint(bounds, None, None, window, cx);
+                    }
+                },
+            )
+            .size_full()
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fan_keeps_all_rotations_and_renders_each_spoke() {
+        let mut app = super::super::tests::apple_app();
+        let (fan, cx) = app.add_window_view(|_, _| Fan::new());
+        for expected_tiles in [25, 1] {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let layout = fan.read(cx).0.borrow();
+                assert_eq!(layout.advanced.len(), 36);
+                for entry in &layout.advanced {
+                    if entry.motion.rotation == 0. {
+                        assert!(matches!(entry.text, AdvancedText::Plain(_)));
+                        continue;
+                    }
+                    let AdvancedText::Vector(vector) = &entry.text else {
+                        panic!("lost rotation")
+                    };
+                    assert!(vector.artwork.uploaded(window));
+                    assert_eq!(
+                        vector.artwork.tiles(Point::default(), vector.artwork.bounds).count(),
+                        expected_tiles
+                    );
+                }
+            });
+            if expected_tiles == 25 {
+                cx.update(|_, cx| {
+                    fan.update(cx, |fan, cx| {
+                        let mut layout = fan.0.borrow_mut();
+                        let mut cues = layout.cues.clone();
+                        for cue in Arc::make_mut(&mut cues) {
+                            Arc::make_mut(cue.advanced.as_mut().unwrap()).text.push('!');
+                        }
+                        layout.update_cues(cues);
+                        cx.notify();
+                    })
+                });
+            }
         }
     }
 
@@ -319,24 +466,29 @@ mod tests {
                         let origin = bounds.center();
                         let text = state.get_or_insert_with(|| {
                             let cue = super::super::tests::fading_vip();
-                            let motion = cue.advanced.as_ref().unwrap();
+                            let mut motion = (**cue.advanced.as_ref().unwrap()).clone();
+                            motion.rotation = 0.;
+                            motion.horizontal_scale = 1.;
                             let font = Font { family: "Helvetica".into(), ..Default::default() };
-                            let mut text = AdvancedText::new(&cue, motion, &font, window, cx);
+                            let mut text = AdvancedText::new(&cue, &motion, &font, window, cx);
                             let AdvancedText::Vector(vector) = &mut text else {
                                 panic!("missing vector")
                             };
-                            assert!(vector.fallback.parts[0].gradient_width.is_some());
+                            assert!(vector.fallback.as_ref().unwrap().parts[0].gradient_width.is_some());
                             vector.artwork =
                                 Artwork::new("<svg".into(), vector.artwork.bounds, "Helvetica");
-                            assert!(vector.artwork.start(window, cx));
-                            assert_ne!(vector.artwork.bounds + origin, vector.fallback.bounds(origin));
+                            assert!(vector.artwork.start(window, cx, 1));
+                            assert_ne!(
+                                vector.artwork.bounds + origin,
+                                vector.fallback.as_ref().unwrap().bounds(origin)
+                            );
                             text
                         });
                         let AdvancedText::Vector(vector) = text else {
                             unreachable!()
                         };
                         if vector.artwork.failed() {
-                            let expected = vector.fallback.bounds(origin);
+                            let expected = vector.fallback.as_ref().unwrap().bounds(origin);
                             assert_eq!(text.bounds(origin), expected);
                             let mut sprites = Vec::new();
                             window.with_sprite_bounds(&mut sprites, |window| {
@@ -379,6 +531,6 @@ mod tests {
         assert_eq!(resolve("Microsoft YaHei").family.as_ref(), "PingFang SC");
         assert_eq!(resolve("kaiti").family.as_ref(), "Kaiti SC");
         assert_eq!(resolve("missing").family, fallback.family);
-        assert_eq!(resolve("missing").weight, fallback.weight);
+        assert_eq!(resolve("missing").weight, gpui::FontWeight::BOLD);
     }
 }
