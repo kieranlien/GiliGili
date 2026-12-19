@@ -2356,10 +2356,10 @@ impl Render for MainView {
             |_, _, _| {},
             move |_, (), window, _| {
                 let scroll_view = view.clone();
-                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
                         && scroll_view
-                            .update(cx, |view, cx| view.capture_history_swipe(event, cx))
+                            .update(cx, |view, cx| view.capture_history_swipe(event, window, cx))
                             .unwrap_or(false)
                     {
                         cx.stop_propagation();
@@ -2411,7 +2411,25 @@ impl Render for MainView {
                 palette,
                 cx,
             ))
-            .child(self.swipe_cue.clone());
+            .child(self.swipe_cue.clone())
+            .children(self.history_swipe.pull_label().map(|label| {
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .text_sm()
+                            .bg(gpui_kit::rgb(palette.popover))
+                            .child(label),
+                    )
+            }));
         let workspace =
             div()
                 .size_full()

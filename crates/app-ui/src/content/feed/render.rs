@@ -540,6 +540,7 @@ impl MainView {
                 let preview = self.home_feeds.preview.as_ref().filter(|preview| preview.id == *id);
                 let later = later
                     .button(scale)
+                    .when(window.last_input_was_touch(), |button| button.min_w(px(36.)).min_h(px(36.)))
                     .track_focus(&focus.later)
                     .bg(rgb(palette.popover))
                     .border_1()
@@ -660,7 +661,13 @@ impl MainView {
                             .on_click(move |event, window, cx| open_cover(event, window, cx))
                             .child(cover),
                     )
-                    .children(later.map(|button| watch_later_overlay(button, keyboard_focus, scale))),
+                    .children(later.map(|button| {
+                        watch_later_overlay(
+                            button,
+                            keyboard_focus || window.last_input_was_touch(),
+                            scale,
+                        )
+                    })),
             )
             .child(
                 layout

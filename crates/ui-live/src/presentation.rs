@@ -1,7 +1,7 @@
 use std::{ops::RangeInclusive, time::Duration};
 
 use gpui_kit::{
-    Context, Div, ElementId, FocusHandle, HoverListenerMode, Stateful, Task, Window,
+    Context, Div, ElementId, FocusHandle, HoverListenerMode, Stateful, Window,
     base::motion::{Transition, transition},
     component::{Selectable, button::Button},
     div,
@@ -17,7 +17,7 @@ use ui_kit::ui::{
     Palette,
     player::{
         self,
-        overlay::{ExpandedSidebar, Visibility, bottom_scrim},
+        overlay::{ControlPolicy, ExpandedSidebar, ControlsOverlay, PlayerControls, bottom_scrim},
     },
     split::{HandleEdge, horizontal_split_handle, resize_rail_available},
     theme::PlayerTheme,
@@ -99,28 +99,6 @@ impl RoomStatus {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ControlsOverlay {
-    visibility: Visibility,
-    wake: Option<Task<()>>,
-    pub(super) cursor: player::overlay::PlayerCursor,
-    pub(super) strip_hovered: bool,
-    header_hovered: bool,
-}
-
-impl ControlsOverlay {
-    pub(super) fn reset(&mut self, cx: &gpui_kit::App) {
-        self.cursor.restore(cx);
-        *self = Self::default();
-    }
-
-    pub(super) fn suspend(&mut self, cx: &gpui_kit::App) {
-        self.cursor.restore(cx);
-        self.wake.take();
-        self.visibility = Visibility::Held;
-    }
-}
-
 pub(super) struct ExpandedChat {
     open: bool,
     preferred_width: Option<f32>,
@@ -147,6 +125,47 @@ impl ExpandedChat {
         let max = (viewport * 0.5).min(f32::from(PlayerSidebarWidth::MAX));
         let min = 220_f32.min(max);
         min..=max
+    }
+}
+
+impl PlayerControls for LiveView {
+    fn controls_overlay(&mut self) -> &mut ControlsOverlay {
+        &mut self.overlay
+    }
+
+    fn hint(&mut self) -> &mut player::Hint {
+        &mut self.hint
+    }
+
+    fn toggle_playback(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_pause(cx);
+    }
+
+    fn step_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) -> u16 {
+        self.on_volume_action(player::volume::VolumeAction::Step(delta), window, cx);
+        self.player_volume().level
+    }
+
+    fn control_policy(&self, window: &Window, cx: &gpui_kit::App) -> Option<ControlPolicy> {
+        if self.surface != PlaybackSurface::Page
+            || self.player_window.shows_placeholder()
+            || self.controls_locked
+        {
+            return None;
+        }
+        let playback = self.active().map(|active| (&active.status.phase, active.paused));
+        let held = stream_holds_controls(self.audio_only, playback)
+            || self.control_menu.active().is_some()
+            || self.editing_player_chat(window, cx)
+            || self.controls_focus.contains_focused(window, cx)
+            || window.last_input_was_keyboard()
+                && self.focus.contains_focused(window, cx)
+                && !self.focus.is_focused(window);
+        let hide_cursor = self.expanded(window)
+            && !self.expanded_chat_open()
+            && !self.details_open
+            && self.shortcut_hints.is_empty();
+        Some(ControlPolicy { held, hide_cursor })
     }
 }
 
@@ -373,73 +392,17 @@ impl LiveView {
     }
 
     pub(super) fn controls_shown(&self, window: &Window) -> bool {
-        (self.overlay.visibility.shown() || !self.shortcut_hints.is_empty())
+        (self.overlay.shown() || !self.shortcut_hints.is_empty())
             && !self.controls_locked
             && !window.is_fullscreen_transitioning()
     }
 
     pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.sync_control_visibility(true, window, cx) {
-            cx.notify();
-        }
+        self.update_controls(true, window, cx);
     }
 
     pub(super) fn refresh_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.sync_control_visibility(false, window, cx) {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn sync_control_visibility(
-        &mut self,
-        reveal: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.surface != PlaybackSurface::Page
-            || self.player_window.shows_placeholder()
-            || !window.visibility().is_visible()
-            || window.is_fullscreen_transitioning()
-            || self.controls_locked
-        {
-            self.overlay.suspend(cx);
-            return false;
-        }
-        let playback = self.active().map(|active| (&active.status.phase, active.paused));
-        let held = stream_holds_controls(self.audio_only, playback)
-            || window.is_window_active() && (self.overlay.strip_hovered || self.overlay.header_hovered)
-            || self.control_menu.active().is_some()
-            || self.editing_player_chat(window, cx)
-            || self.controls_focus.contains_focused(window, cx)
-            || window.last_input_was_keyboard()
-                && self.focus.contains_focused(window, cx)
-                && !self.focus.is_focused(window);
-        let now = cx.background_executor().now();
-        let previous = self.overlay.visibility;
-        self.overlay.visibility = previous.update(held, reveal, now);
-        let hide_cursor = self.expanded(window)
-            && !self.expanded_chat_open()
-            && !self.details_open
-            && self.shortcut_hints.is_empty();
-        self.overlay
-            .cursor
-            .sync(previous, self.overlay.visibility, hide_cursor, window, cx);
-        if let Visibility::Grace(deadline) = self.overlay.visibility {
-            if self.overlay.wake.is_none() {
-                self.overlay.wake = Some(cx.spawn_in(window, async move |view, cx| {
-                    cx.background_executor()
-                        .timer(deadline.saturating_duration_since(now))
-                        .await;
-                    let _ = view.update_in(cx, |view, window, cx| {
-                        view.overlay.wake.take();
-                        view.refresh_controls(window, cx);
-                    });
-                }));
-            }
-        } else {
-            self.overlay.wake.take();
-        }
-        previous.shown() != self.overlay.visibility.shown()
+        self.update_controls(false, window, cx);
     }
 
     pub(super) fn control_overlay(

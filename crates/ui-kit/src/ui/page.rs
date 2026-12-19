@@ -792,6 +792,27 @@ pub fn selection_count(count: usize) -> Div {
 
 const ROW: &str = "page-row";
 
+pub fn long_press_menu(open: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    gpui_kit::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &gpui_kit::LongPressEvent, phase, window, cx| {
+                if phase.bubble()
+                    && event.phase == gpui_kit::TouchPhase::Started
+                    && !window.default_prevented()
+                    && hitbox.is_hovered(window)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    open(window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 pub fn interactive_row(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
     interactive_row_with_hover(id, palette.hover_fill().into())
 }
@@ -840,7 +861,7 @@ impl RenderOnce for RowActions {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = window.use_keyed_state("row-actions-focus", cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx);
-        let focused = focus.contains_focused(window, cx);
+        let focused = window.last_input_was_touch() || focus.contains_focused(window, cx);
         div()
             .id("row-actions")
             .track_focus(focus)

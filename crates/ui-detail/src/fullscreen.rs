@@ -1,3 +1,4 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use std::time::Duration;
 
 use gpui_kit::{Context, FocusHandle, Task, Window, WindowVisibility, prelude::*};
@@ -24,6 +25,7 @@ impl PlayerContinuation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HoldTrigger {
     Pointer,
+    Touch,
     Keyboard,
 }
 
@@ -186,8 +188,7 @@ impl DetailView {
     }
 
     pub fn player_hint(&mut self, text: impl Into<String>, window: &Window, cx: &mut Context<Self>) {
-        self.hint = chrome::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
-        cx.notify();
+        self.show_hint(text, window, cx);
     }
 
     pub(super) fn begin_speed_hold(
@@ -202,22 +203,31 @@ impl DetailView {
             return;
         }
         self.release_speed_hold(cx);
+        if trigger == HoldTrigger::Touch {
+            self.apply_speed_hold(trigger, cx);
+            return;
+        }
         self.speed_hold = SpeedHold::Waiting {
             trigger,
             _timer: cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if !view.controls_locked(window)
-                        && let Playback::Active { player, status, .. } = &view.playback
-                        && status.phase == Phase::Playing
-                    {
-                        player.send(Command::SetSpeed(f64::from(view.hold_rate()) / 100.));
-                        view.speed_hold = SpeedHold::Applied(trigger);
-                        cx.notify();
+                    if !view.controls_locked(window) {
+                        view.apply_speed_hold(trigger, cx);
                     }
                 });
             }),
         };
+    }
+
+    fn apply_speed_hold(&mut self, trigger: HoldTrigger, cx: &mut Context<Self>) {
+        if let Playback::Active { player, status, .. } = &self.playback
+            && status.phase == Phase::Playing
+        {
+            player.send(Command::SetSpeed(f64::from(self.hold_rate()) / 100.));
+            self.speed_hold = SpeedHold::Applied(trigger);
+            cx.notify();
+        }
     }
 
     pub(super) fn hold_rate(&self) -> u16 {

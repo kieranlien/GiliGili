@@ -398,6 +398,19 @@ impl DetailView {
         let cursor = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
+                let cancel = view.clone();
+                ui_kit::ui::player::input::on_touch_drag_cancel(window, move |window, cx| {
+                    let _ = cancel.update(cx, |view, cx| {
+                        if let Playback::Active { progress, .. } = &mut view.playback
+                            && matches!(progress, super::Progress::Dragging(_))
+                        {
+                            *progress = super::Progress::Following;
+                            view.sync_progress(true, window, cx);
+                            view.refresh_controls(window, cx);
+                            cx.notify();
+                        }
+                    });
+                });
                 let moving = view.clone();
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {

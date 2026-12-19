@@ -1424,6 +1424,7 @@ impl PopupMenu {
         let clickable = item.is_clickable();
 
         let (item_height, radius) = match self.size {
+            _ if window.last_input_was_touch() => (rems(2.75), options.radius),
             Size::Small => (rems(1.25), options.radius.half()),
             _ => (rems(1.625), options.radius),
         };

@@ -133,12 +133,40 @@ enum Presentation {
     Fullscreen(fullscreen::Controls),
 }
 
+#[derive(Default)]
+struct PhotoSwipe(Option<Pixels>);
+
+impl PhotoSwipe {
+    fn update(
+        &mut self,
+        phase: gpui_kit::TouchPhase,
+        delta: Point<Pixels>,
+        enabled: bool,
+    ) -> Option<isize> {
+        use gpui_kit::TouchPhase::*;
+        if phase == Started {
+            self.0 = (enabled && delta.x.abs() > delta.y.abs() * 1.3).then_some(px(0.));
+        }
+        let distance = self.0.as_mut()?;
+        *distance += delta.x;
+        let dx = *distance;
+        if matches!(phase, Ended | Cancelled) {
+            self.0 = None;
+            if phase == Ended && dx.abs() >= px(56.) {
+                return Some(if dx < px(0.) { 1 } else { -1 });
+            }
+        }
+        Some(0)
+    }
+}
+
 pub struct Lightbox {
     pictures: Arc<[Picture]>,
     index: usize,
     load: Load,
     rotated: Option<Arc<RenderImage>>,
     rotation: Option<Task<()>>,
+    swipe: PhotoSwipe,
     camera: Camera,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
@@ -216,6 +244,7 @@ impl Lightbox {
             load,
             rotated,
             rotation: None,
+            swipe: PhotoSwipe::default(),
             camera: Camera::new(matches!(presentation, Presentation::Fullscreen(_))),
             focus,
             previous_focus,
@@ -359,6 +388,7 @@ impl Lightbox {
     fn reset_image(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
         self.release_images(Some(window), cx);
         self.stop_motion(cx);
+        self.swipe = PhotoSwipe::default();
         self.index = index;
         self.feedback = None;
         self.rotation = None;
@@ -1062,7 +1092,19 @@ impl Render for Lightbox {
                     }))
                     .on_scroll(cx.listener(move |view, event: &gpui_kit::ScrollEvent, window, cx| {
                         let delta = event.delta.pixel_delta(px(24.));
-                        if still
+                        if event.source == gpui_kit::ScrollSource::Touch {
+                            let enabled = view.pictures.len() > 1
+                                && frame.is_none_or(|bounds| bounds.size.width <= viewport.width);
+                            if let Some(step) = view.swipe.update(event.touch_phase, delta, enabled) {
+                                window.prevent_default();
+                                if step != 0 {
+                                    view.turn(step, window, cx);
+                                }
+                            } else if still && let Some(native) = extent {
+                                view.camera.pan(native, viewport, delta);
+                                cx.notify();
+                            }
+                        } else if still
                             && let Some(native) = extent
                             && tall(native)
                             && !event.modifiers.control
@@ -1281,5 +1323,77 @@ impl Render for Lightbox {
                             .child(notice.to_owned()),
                     )
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        PinchEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
+        TestDispatcher, TouchPhase,
+    };
+
+    #[test]
+    fn photo_swipe_waits_for_release_and_leaves_wide_images_to_pan() {
+        use TouchPhase::*;
+        let mut swipe = PhotoSwipe::default();
+        let mut step = |phase, x, enabled| swipe.update(phase, point(px(x), px(0.)), enabled);
+        assert_eq!(step(Started, -80., false), None);
+        assert_eq!(step(Started, -20., true), Some(0));
+        assert_eq!(step(Moved, -50., true), Some(0));
+        assert_eq!(step(Ended, 0., true), Some(1));
+        assert_eq!(step(Ended, 0., true), None);
+        assert_eq!(step(Started, 90., true), Some(0));
+        assert_eq!(step(Cancelled, 0., true), Some(0));
+        assert_eq!(step(Started, 90., true), Some(0));
+        assert_eq!(step(Ended, 0., true), Some(-1));
+    }
+
+    #[test]
+    fn pinch_zooms_and_touch_scroll_pans_without_changing_scale() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|window, cx| {
+            ui::theme::apply(&Default::default(), window, "System", cx);
+            let photo = Photo {
+                original: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+                pixels: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                    image::RgbaImage::new(800, 800),
+                )])),
+            };
+            Lightbox::inspect(String::new(), photo, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewport = window.viewport_size();
+            let position = point(viewport.width / 2., viewport.height / 2.);
+            window.dispatch_event(
+                PlatformInput::Pinch(PinchEvent {
+                    position,
+                    delta: 1.,
+                    phase: TouchPhase::Started,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            let frame = |cx: &App, window: &Window| {
+                let view = view.read(cx);
+                assert_eq!(view.camera.scale, Some(2.));
+                view.camera.frame(native_size(view.image().unwrap(), window), viewport)
+            };
+            let before = frame(cx, window);
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    source: ScrollSource::Touch,
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+                    touch_phase: TouchPhase::Started,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            assert_eq!(frame(cx, window).origin.y, before.origin.y - px(30.));
+        });
     }
 }

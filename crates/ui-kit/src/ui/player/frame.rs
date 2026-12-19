@@ -402,6 +402,20 @@ impl Render for VideoFrame {
     }
 }
 
+#[derive(Default)]
+pub struct Brightness(f32);
+
+impl Brightness {
+    pub fn adjust(&mut self, delta: f32) -> String {
+        self.0 = (self.0 - delta).clamp(0., 0.9);
+        format!("亮度 {:.0}%", (1. - self.0) * 100.)
+    }
+
+    pub fn shade(&self) -> Option<Div> {
+        (self.0 > 0.).then(|| div().absolute().inset_0().bg(gpui_kit::black().opacity(self.0)))
+    }
+}
+
 pub fn render_frame(
     player: &dyn Player,
     fit: PictureFit,
@@ -494,6 +508,17 @@ fn write_png(image: BgraImage) -> Result<PathBuf, String> {
 mod tests {
     use gpui_kit::{DisplayId, TestAppContext, TestDispatcher};
     use super::*;
+
+    #[test]
+    fn brightness_preserves_a_visible_picture_and_can_restore_full_output() {
+        let mut light = Brightness::default();
+        assert!(light.shade().is_none());
+        assert_eq!(light.adjust(-0.4), "亮度 60%");
+        assert_eq!(light.adjust(-1.), "亮度 10%");
+        assert!(light.shade().is_some());
+        assert_eq!(light.adjust(1.), "亮度 100%");
+        assert!(light.shade().is_none());
+    }
 
     #[derive(Default)]
     struct Playback {

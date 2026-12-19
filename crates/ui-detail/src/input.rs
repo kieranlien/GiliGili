@@ -1,3 +1,4 @@
+use ui_kit::ui::player::overlay::PlayerControls;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
@@ -8,7 +9,9 @@ use media_core::playback::NORMAL_RATE;
 
 use ui_core::shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key};
 use ui_kit::ui::player::{
-    input::{ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed, player_shortcuts_allowed},
+    input::{
+        TouchSeek, ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed, player_shortcuts_allowed,
+    },
     volume::{STEP, VolumeAction},
 };
 
@@ -503,6 +506,7 @@ impl DetailView {
         self.held_key = HeldKey::Released;
         self.pending_stage_click.take();
         self.playback_scroll = PlaybackScroll::default();
+        self.overlay.cancel_pan();
         self.release_speed_hold(cx);
         self.cancel_triple_hold(cx);
     }
@@ -516,6 +520,32 @@ impl DetailView {
     ) -> bool {
         if self.controls_locked(window) || !matches!(self.playback, Playback::Active { .. }) {
             return false;
+        }
+        if event.source == ScrollSource::Touch {
+            if !self.is_player_fullscreen(window) || self.interaction_waiting() {
+                self.overlay.cancel_pan();
+                return false;
+            }
+            let Playback::Active { status, progress, .. } = &self.playback else {
+                return false;
+            };
+            let duration = status.duration;
+            let position = super::seek::can_seek(status).then_some(match *progress {
+                super::Progress::Seeking { position, .. } => position,
+                _ => status.position,
+            });
+            match self.touch_scroll(event, size, position, self.media.audio_only, window, cx) {
+                Some(TouchSeek::Preview(position)) => {
+                    self.player_hint(timestamp(position.clamp(0., duration)), window, cx);
+                }
+                Some(TouchSeek::Commit(position)) => {
+                    self.seek_to(position);
+                    self.sync_progress(true, window, cx);
+                    cx.notify();
+                }
+                None => {}
+            }
+            return true;
         }
         match self.playback_scroll.update(event, Instant::now(), size) {
             ScrollDispatch::Action(ScrollAction::Volume(delta)) => {

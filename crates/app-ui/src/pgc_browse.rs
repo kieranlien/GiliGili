@@ -1692,7 +1692,11 @@ impl MainView {
                                         .top(style.layout.cover - control_size - px(16. * scale))
                                         .flex()
                                         .gap_1()
-                                        .opacity(if selected { 1. } else { 0. })
+                                        .opacity(if selected || window.last_input_was_touch() {
+                                            1.
+                                        } else {
+                                            0.
+                                        })
                                         .group_hover("follow-card", |controls| controls.opacity(1.))
                                         .child(
                                             hover_button("follow-play", IconName::Play, "继续观看")
