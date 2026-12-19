@@ -750,23 +750,19 @@ impl AccountView {
                                 .track_focus(&cancel)
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(
-                            Button::new("confirm-account-removal")
-                                .label(action)
-                                .when(logout, Button::danger)
-                                .when(!logout, Button::primary)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let _ = weak.update(cx, |view, cx| {
-                                        if logout {
-                                            view.check_or_logout(account.clone(), true, window, cx);
-                                        } else {
-                                            view.forget(&account, window, cx);
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
+                        .child(Button::new("confirm-account-removal").label(action).danger().on_click(
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = weak.update(cx, |view, cx| {
+                                    if logout {
+                                        view.check_or_logout(account.clone(), true, window, cx);
+                                    } else {
+                                        view.forget(&account, window, cx);
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        )),
                 )
         });
         window.defer(cx, move |window, cx| window.focus(&initial_focus, cx));
