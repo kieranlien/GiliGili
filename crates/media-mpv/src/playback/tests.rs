@@ -521,7 +521,7 @@ fn start(backend: &MpvBackend, path: &Path, paused: bool) -> (Box<dyn Player>, U
         .unwrap()
 }
 
-fn next_matching(updates: &mut Updates, matches: impl Fn(&Update) -> bool) -> Update {
+fn next_matching(updates: &mut Updates, mut matches: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let update = complete(updates.next(), deadline).expect("playback closed");
@@ -913,8 +913,8 @@ fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
 
 #[test]
 fn paused_file_switches_tracks_without_replacing_the_player() {
-    let mut file = tempfile::Builder::new().suffix(".avi").tempfile().unwrap();
-    file.write_all(include_bytes!("tests/mpeg4.avi")).unwrap();
+    let mut file = tempfile::Builder::new().suffix(".mov").tempfile().unwrap();
+    file.write_all(include_bytes!("tests/qtrle.mov")).unwrap();
     let backend = MpvBackend::default();
     let (player, mut updates) = start(&backend, file.path(), true);
     let first = next_matching(&mut updates, |u| u.frame.is_some()).status.unwrap();
@@ -928,12 +928,21 @@ fn paused_file_switches_tracks_without_replacing_the_player() {
         });
         complete(levels.recv(), Instant::now() + Duration::from_secs(2)).unwrap();
         assert!(player.switch_audio_only(false));
+        let mut saw_frame = false;
+        let mut saw_video = false;
         next_matching(&mut updates, |u| {
+            saw_frame |= u.frame.is_some();
             if let Some(s) = &u.status {
                 assert!(s.phase == Phase::Paused);
-                assert!((s.position - first.position).abs() < 0.05);
+                assert!(
+                    (s.position - first.position).abs() < 0.05,
+                    "paused position changed from {} to {}",
+                    first.position,
+                    s.position
+                );
+                saw_video = s.info.as_ref().is_some_and(|info| info.video.is_some());
             }
-            u.frame.is_some()
+            saw_frame && saw_video
         });
         let _ = levels.try_recv();
         thread::sleep(Duration::from_millis(100));
