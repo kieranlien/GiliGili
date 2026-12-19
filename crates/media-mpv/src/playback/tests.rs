@@ -913,10 +913,19 @@ fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
 
 #[test]
 fn paused_file_switches_tracks_without_replacing_the_player() {
-    let mut file = tempfile::Builder::new().suffix(".mov").tempfile().unwrap();
-    file.write_all(include_bytes!("tests/qtrle.mov")).unwrap();
+    check_paused_switch(".avi", include_bytes!("tests/mpeg4.avi"), 0);
+    check_paused_switch(".mov", include_bytes!("tests/qtrle.mov"), 120);
+}
+
+fn check_paused_switch(suffix: &str, data: &[u8], start_ms: u64) {
+    let mut file = tempfile::Builder::new().suffix(suffix).tempfile().unwrap();
+    file.write_all(data).unwrap();
     let backend = MpvBackend::default();
-    let (player, mut updates) = start(&backend, file.path(), true);
+    let mut options = video_options(true);
+    options.start.position = (start_ms > 0).then(|| Duration::from_millis(start_ms));
+    let (player, mut updates) = backend
+        .start(Source::File(file.path().to_owned()), String::new(), options, "test")
+        .unwrap();
     let first = next_matching(&mut updates, |u| u.frame.is_some()).status.unwrap();
     let levels = player.output_gate().subscribe_levels();
     for _ in 0..2 {

@@ -1462,7 +1462,19 @@ fn play_url(
             {
                 playback.discard_frames(&mut frames, &mut measurements);
                 if audio {
+                    let paused_position = if playback.pause.paused
+                        && status.phase == Phase::Paused
+                        && !stream.awaiting_seek()
+                    {
+                        playback_position(mpv)
+                    } else {
+                        None
+                    };
                     mpv.set_property("vid", "no").map_err(stream_error)?;
+                    if let Some(position) = paused_position {
+                        mpv.command("seek", &[&position.as_secs_f64().to_string(), "absolute+exact"])
+                            .map_err(stream_error)?;
+                    }
                     restore_deadline = None;
                     display_size = None;
                     render.set_wake(None);
