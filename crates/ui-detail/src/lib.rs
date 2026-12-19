@@ -2651,7 +2651,7 @@ impl DetailView {
     }
 
     fn description(&self, description: &str, cx: &Context<Self>) -> impl IntoElement {
-        let text = div().text_sm().max_w(px(720.)).when_else(
+        let text = div().text_sm().when_else(
             self.is_anime(),
             |text| {
                 text.font_weight(gpui_kit::FontWeight::NORMAL)
