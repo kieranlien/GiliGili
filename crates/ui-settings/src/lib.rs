@@ -7,6 +7,7 @@ mod controls;
 mod content;
 mod danmaku;
 mod data;
+#[cfg(any(target_os = "linux", windows))]
 mod desktop;
 mod details;
 mod diagnostics;
@@ -26,7 +27,7 @@ mod sections;
 mod segments;
 mod shortcuts;
 #[cfg(windows)]
-mod system_switches;
+mod desktop_shortcut;
 mod subtitles;
 mod typography;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -214,23 +215,12 @@ impl SettingsView {
                     return true;
                 }
                 #[cfg(windows)]
-                if card == Card::WindowAndSystem {
-                    use system_switches::Setting;
-
-                    if title == DEFAULT_APPS_TITLE
-                        && (Setting::LinkProtocol.title().to_lowercase().contains(query)
-                            || Setting::LinkProtocol.search_matches(query)
-                            || OPEN_WITH_TITLE.contains(query)
-                            || "文件关联".contains(query))
-                    {
-                        return true;
-                    }
-                    if [Setting::DesktopShortcut, Setting::LinkProtocol]
-                        .into_iter()
-                        .any(|setting| title == setting.title() && setting.search_matches(query))
-                    {
-                        return true;
-                    }
+                if card == Card::WindowAndSystem
+                    && ((title == DEFAULT_APPS_TITLE
+                        && (OPEN_WITH_TITLE.contains(query) || "文件关联".contains(query)))
+                        || (title == desktop_shortcut::TITLE && desktop_shortcut::search_matches(query)))
+                {
+                    return true;
                 }
                 title.to_lowercase().contains(query)
                     || card.heading().to_lowercase().contains(query)
@@ -252,7 +242,6 @@ impl SettingsView {
         let render_row = |card: Card, title: &'static str, row: SettingRow| {
             matches(card, title).then(|| (card, row.render(cx).id(title)))
         };
-        let can_register_associations = crate::desktop::can_register_associations();
         #[cfg(windows)]
         let packaged = matches!(platform::package::is_packaged(), Ok(true));
         let row = |card, title, help, controls: AnyElement| {
@@ -465,14 +454,11 @@ impl SettingsView {
             },
             #[cfg(windows)]
             {
-                let setting = system_switches::Setting::DesktopShortcut;
-                let (status, control) = setting.controls(cx);
+                let (status, control) = desktop_shortcut::controls(cx);
                 render_row(
                     Card::WindowAndSystem,
-                    setting.title(),
-                    SettingRow::new(setting.title(), control)
-                        .help(setting.help())
-                        .status(status),
+                    desktop_shortcut::TITLE,
+                    SettingRow::new(desktop_shortcut::TITLE, control).status(status),
                 )
             },
             row(
@@ -538,27 +524,13 @@ impl SettingsView {
                 },
             ),
             #[cfg(any(target_os = "linux", windows))]
-            can_register_associations
+            desktop::can_register_associations()
                 .then(|| {
                     row(
                         Card::WindowAndSystem,
                         OPEN_WITH_TITLE,
                         "",
                         self.video_association_control(palette, cx).into_any_element(),
-                    )
-                })
-                .flatten(),
-            #[cfg(windows)]
-            can_register_associations
-                .then(|| {
-                    let setting = system_switches::Setting::LinkProtocol;
-                    let (status, control) = setting.controls(cx);
-                    render_row(
-                        Card::WindowAndSystem,
-                        setting.title(),
-                        SettingRow::new(setting.title(), control)
-                            .help(setting.help())
-                            .status(status),
                     )
                 })
                 .flatten(),
@@ -578,26 +550,6 @@ impl SettingsView {
                                 Ok(url) => cx.open_url(url.as_str()),
                                 Err(error) => eprintln!("无法生成 Windows 默认应用设置地址：{error}"),
                             })
-                            .into_any_element(),
-                    )
-                })
-                .flatten(),
-            #[cfg(not(windows))]
-            can_register_associations
-                .then(|| {
-                    row(
-                        Card::WindowAndSystem,
-                        "B 站深度链接",
-                        if cfg!(target_os = "macos") {
-                            "从 GiliGili.app 启动后，可将 bilibili:// 链接交给 GiliGili 打开"
-                        } else {
-                            "允许系统用 GiliGili 打开 bilibili:// 链接"
-                        },
-                        Button::new("register-bilibili-links")
-                            .secondary()
-                            .outline()
-                            .label("设为默认应用")
-                            .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
                             .into_any_element(),
                     )
                 })

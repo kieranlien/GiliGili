@@ -340,7 +340,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         #[cfg(windows)]
-        crate::system_switches::refresh_on_entry(section, cx);
+        crate::desktop_shortcut::refresh_on_entry(section, cx);
         if visit.section.replace(section) != section {
             self.theme_editor = None;
             visit.reset_search(window, cx);
