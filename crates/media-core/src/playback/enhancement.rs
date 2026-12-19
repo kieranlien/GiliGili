@@ -185,6 +185,7 @@ impl VideoCapabilities {
         use super::DynamicRange::*;
         let range = match (self.backend, hdr, self.range) {
             (FrameBackend::Pixels, _, _) | (_, HdrOutput::Off, _) => VideoRange::Sdr,
+            (FrameBackend::CoreVideo, _, Some(DolbyVision { .. })) => VideoRange::Pq,
             (_, _, Some(Pq | Hdr10 | Hlg)) => VideoRange::Pq,
             (_, HdrOutput::Expand, Some(Sdr)) => VideoRange::Expand,
             _ => VideoRange::Sdr,
@@ -263,6 +264,7 @@ impl VideoCapabilities {
             return (Unavailable, None);
         }
         if self.backend == FrameBackend::CoreVideo {
+            use super::DynamicRange::{DolbyVision, Hdr10, Pq};
             use EnhancementPipeline as Pipeline;
             if mode == Mode::Eco {
                 return (Submitted, Some(Pipeline::Bilinear));
@@ -270,9 +272,7 @@ impl VideoCapabilities {
             if !self.native_filters {
                 return (Unavailable, None);
             }
-            if mode == Mode::Automatic
-                && matches!(self.range, Some(super::DynamicRange::Pq | super::DynamicRange::Hdr10))
-            {
+            if mode == Mode::Automatic && matches!(self.range, Some(Pq | Hdr10 | DolbyVision { .. })) {
                 return (Direct, None);
             }
             if self.bit_depth.is_some_and(|depth| depth != 8)
@@ -526,6 +526,12 @@ mod tests {
             assert_eq!(range(Some(Sdr), HdrOutput::Auto), VideoRange::Sdr);
             assert_eq!(range(Some(Sdr), HdrOutput::Expand), VideoRange::Expand);
             assert_eq!(range(None, HdrOutput::Expand), VideoRange::Sdr);
+            if backend == FrameBackend::CoreVideo {
+                let dv = Some(DolbyVision { profile: 8, level: Some(10) });
+                assert_eq!(range(dv, HdrOutput::Auto), VideoRange::Pq);
+                assert_eq!(range(dv, HdrOutput::Expand), VideoRange::Pq);
+                assert_eq!(range(dv, HdrOutput::Off), VideoRange::Sdr);
+            }
             for source in [Pq, Hdr10, Hlg] {
                 assert_eq!(range(Some(source), HdrOutput::Expand), VideoRange::Pq);
                 assert_eq!(range(Some(source), HdrOutput::Auto), VideoRange::Pq);

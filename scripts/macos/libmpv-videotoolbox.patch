@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..cde2e34
 --- /dev/null
 +++ b/video/out/giligili_corevideo.h
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,40 @@
 +#ifndef MPV_GILIGILI_COREVIDEO_H
 +#define MPV_GILIGILI_COREVIDEO_H
 +
@@ -12,7 +12,17 @@ index 0000000..cde2e34
 +#include <CoreVideo/CoreVideo.h>
 +#include "include/mpv/render.h"
 +
-+struct giligili_cv_frame_v2 {
++struct giligili_dovi {
++    float offset[3], nonlinear[3][3], linear[3][3];
++    struct {
++        float count, pivots[9];
++        struct {
++            float order, coeffs[22];
++        } segments[8];
++    } curves[3];
++};
++
++struct giligili_cv_frame_v3 {
 +    CVPixelBufferRef buffer;
 +    const uint8_t *planes[2];
 +    ptrdiff_t stride[2];
@@ -24,12 +34,13 @@ index 0000000..cde2e34
 +    float chroma_x, chroma_y;
 +    float mastering_primaries[8];
 +    float min_luma, max_luma, max_cll, max_fall;
++    const struct giligili_dovi *dovi;
 +};
 +
-+typedef bool (*giligili_cv_sink_v2)(void *, const struct giligili_cv_frame_v2 *);
++typedef bool (*giligili_cv_sink_v3)(void *, const struct giligili_cv_frame_v3 *);
 +
-+MPV_EXPORT int mpv_giligili_render_corevideo_v2(mpv_render_context *ctx,
-+                                              giligili_cv_sink_v2 sink,
++MPV_EXPORT int mpv_giligili_render_corevideo_v3(mpv_render_context *ctx,
++                                              giligili_cv_sink_v3 sink,
 +                                              void *sink_ctx);
 +
 +#endif
@@ -166,7 +177,7 @@ index 558a1de..088922d 100644
      if (frame != &dummy)
          talloc_free(frame);
 
-@@ -426,6 +438,98 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+@@ -426,6 +438,130 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
      return err;
  }
 
@@ -177,14 +188,14 @@ index 558a1de..088922d 100644
 +
 +struct giligili_cv_request {
 +    void *ctx;
-+    giligili_cv_sink_v2 sink;
++    giligili_cv_sink_v3 sink;
 +};
 +
 +static bool giligili_cv_frame(void *opaque, const struct mp_image *image,
 +                              uint64_t generation)
 +{
 +    const struct mp_image_params *p = &image->params;
-+    if (p->vflip || p->repr.dovi || image->enhancement_layer ||
++    if (p->vflip || image->enhancement_layer ||
 +        p->crop.x0 || p->crop.y0 || p->crop.x1 != p->w || p->crop.y1 != p->h)
 +        return false;
 +
@@ -212,7 +223,7 @@ index 558a1de..088922d 100644
 +    }
 +
 +    const struct pl_hdr_metadata *hdr = &p->color.hdr;
-+    struct giligili_cv_frame_v2 frame = {
++    struct giligili_cv_frame_v3 frame = {
 +        .buffer = buffer,
 +        .planes = {image->planes[0], image->planes[1]},
 +        .stride = {image->stride[0], image->stride[1]},
@@ -243,13 +254,45 @@ index 558a1de..088922d 100644
 +        .max_cll = hdr->max_cll,
 +        .max_fall = hdr->max_fall,
 +    };
++    struct giligili_dovi mapping;
++    if (p->repr.sys == PL_COLOR_SYSTEM_DOLBYVISION) {
++        const struct pl_dovi_metadata *dv = p->repr.dovi;
++        if (!dv || dv->nlq_active)
++            return false;
++        mapping = (struct giligili_dovi){0};
++        memcpy(mapping.offset, dv->nonlinear_offset, sizeof(mapping.offset));
++        memcpy(mapping.nonlinear, dv->nonlinear.m, sizeof(mapping.nonlinear));
++        memcpy(mapping.linear, dv->linear.m, sizeof(mapping.linear));
++        for (int c = 0; c < 3; c++) {
++            const struct pl_reshape_data *src = &dv->comp[c];
++            if (src->num_pivots == 1 || src->num_pivots > 9)
++                return false;
++            mapping.curves[c].count = src->num_pivots;
++            memcpy(mapping.curves[c].pivots, src->pivots, sizeof(src->pivots));
++            for (int i = 0; i + 1 < src->num_pivots; i++) {
++                float *coeffs = mapping.curves[c].segments[i].coeffs;
++                if (src->method[i] == 0) {
++                    memcpy(coeffs, src->poly_coeffs[i], sizeof(src->poly_coeffs[i]));
++                } else if (src->method[i] == 1 && src->mmr_order[i] >= 1 &&
++                           src->mmr_order[i] <= 3) {
++                    mapping.curves[c].segments[i].order = src->mmr_order[i];
++                    coeffs[0] = src->mmr_constant[i];
++                    memcpy(coeffs + 1, src->mmr_coeffs[i], sizeof(src->mmr_coeffs[i]));
++                } else {
++                    return false;
++                }
++            }
++        }
++        frame.dovi = &mapping;
++        frame.matrix = 2;
++    }
 +    pl_chroma_location_offset(p->chroma_location, &frame.chroma_x, &frame.chroma_y);
 +    struct giligili_cv_request *request = opaque;
 +    return request->sink(request->ctx, &frame);
 +}
 +
-+int mpv_giligili_render_corevideo_v2(mpv_render_context *ctx,
-+                                       giligili_cv_sink_v2 sink,
++int mpv_giligili_render_corevideo_v3(mpv_render_context *ctx,
++                                       giligili_cv_sink_v3 sink,
 +                                       void *sink_ctx)
 +{
 +    if (!ctx || !sink)
@@ -265,7 +308,7 @@ index 558a1de..088922d 100644
  void mpv_render_context_report_swap(mpv_render_context *ctx)
  {
      MP_STATS(ctx, "glcb-reportflip");
-@@ -545,6 +649,7 @@ done:
+@@ -545,6 +681,7 @@ done:
      if (ctx->next_frame) {
          talloc_free(ctx->cur_frame);
          ctx->cur_frame = ctx->next_frame;
@@ -273,7 +316,7 @@ index 558a1de..088922d 100644
          ctx->next_frame = NULL;
          ctx->present_count += 2;
          mp_cond_signal(&ctx->video_wait);
-@@ -606,6 +711,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -606,6 +743,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
      case VOCTRL_RESET:
          mp_mutex_lock(&ctx->lock);
          forget_frames(ctx, false);
@@ -281,7 +324,7 @@ index 558a1de..088922d 100644
          ctx->need_reset = true;
          mp_mutex_unlock(&ctx->lock);
          vo->want_redraw = true;
-@@ -672,6 +778,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
+@@ -672,6 +810,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
 
      mp_mutex_lock(&ctx->lock);
      forget_frames(ctx, true);

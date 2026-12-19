@@ -21,6 +21,41 @@ kernel void transform_plane(texture2d<float, access::read> input [[texture(0)]],
 
 constexpr sampler linear_filter(coord::normalized, address::clamp_to_edge, filter::linear);
 
+float3 pq_decode(float3 pq) {
+    float3 v = pow(saturate(pq), 32.0f/2523.0f);
+    return pow(max(v-0.8359375f,0.0f)/(18.8515625f-18.6875f*v),16384.0f/2610.0f);
+}
+
+float3 pq_encode(float3 linear) {
+    float3 v = pow(saturate(linear), 2610.0f/16384.0f);
+    return pow((0.8359375f+18.8515625f*v)/(1.0f+18.6875f*v), 2523.0f/32.0f);
+}
+
+float3 output_yuv(float3 linear, bool sdr) {
+    if (!sdr) {
+        float3 rgb = pq_encode(linear);
+        float y = dot(rgb, float3(0.2627,0.6780,0.0593));
+        return float3(y, (rgb.br-y)/float2(1.8814,1.4746));
+    }
+    float3 rgb = linear * (10000.0f/203.0f);
+    rgb = float3x3(float3(1.6605,-0.1246,-0.0182), float3(-0.5876,1.1329,-0.1006), float3(-0.0728,-0.0083,1.1187)) * rgb;
+    float peak = max(max(rgb.r, rgb.g), rgb.b);
+    if (peak > 0.75f) rgb *= (1.0f-0.25f/(1.0f+4.0f*(peak-0.75f)))/peak;
+    rgb = pow(saturate(rgb), 1.0f/2.4f);
+    float y = dot(rgb,float3(0.2126,0.7152,0.0722));
+    return float3(y, (rgb.br-y)/float2(1.8556,1.5748));
+}
+
+void write_p010(texture2d<float, access::write> out_y, texture2d<float, access::write> out_uv,
+                uint2 p, float3 yuv, bool full) {
+    float3 codes = full ? yuv * 1023 : yuv * float3(876,896,896);
+    codes += float3(full ? 0 : 64,512,512);
+    codes = round(clamp(codes, 0.0f, 1023.0f)) * (64.0f/65535.0f);
+    out_y.write(float4(codes.x),p);
+    if ((p.x | p.y) % 2 == 0)
+        out_uv.write(float4(codes.yz,0,0),p/2);
+}
+
 kernel void tone_map(texture2d<float> luma [[texture(0)]],
                      texture2d<float> chroma [[texture(1)]],
                      texture2d<float, access::write> out_uv [[texture(2)]],
@@ -34,17 +69,78 @@ kernel void tone_map(texture2d<float> luma [[texture(0)]],
     float2 uv = (float2(q) + 0.5 - params.xy) / float2(luma.get_width(), luma.get_height());
     float4 yuv = float4(luma.read(q).r, chroma.sample(linear_filter, uv).rg, 1);
     float3 pq = saturate(float3(dot(matrix[0],yuv),dot(matrix[1],yuv),dot(matrix[2],yuv)));
-    float3 v = pow(pq, 32.0f/2523.0f);
-    float3 rgb = pow(max(v-0.8359375f,0.0f)/(18.8515625f-18.6875f*v),16384.0f/2610.0f)* (10000.0f/203.0f);
-    rgb = float3x3(float3(1.6605,-0.1246,-0.0182), float3(-0.5876,1.1329,-0.1006), float3(-0.0728,-0.0083,1.1187)) * rgb;
-    float peak = max(max(rgb.r, rgb.g), rgb.b);
-    if (peak > 0.75f) rgb *= (1.0f-0.25f/(1.0f+4.0f*(peak-0.75f)))/peak;
-    rgb = pow(saturate(rgb), 1.0f/2.4f);
-    float y = dot(rgb,float3(0.2126,0.7152,0.0722));
-    float2 cbcr = (rgb.br-y)/float2(1.8556,1.5748);
-    out_y.write(float4((params.z ? 1023*y : 64+876*y)*64/65535),p);
-    if ((p.x | p.y) % 2 == 0)
-        out_uv.write(float4((512+cbcr*(params.z ? 1023 : 896))*64/65535,0,0),p/2);
+    write_p010(out_y, out_uv, p, output_yuv(pq_decode(pq), true), params.z != 0);
+}
+
+struct Segment {
+    float order, coeffs[22];
+};
+
+struct Curve {
+    float count, pivots[9];
+    Segment segments[8];
+};
+
+struct DolbyVision {
+    packed_float3 offset, nonlinear[3], linear[3];
+    Curve curves[3];
+};
+
+float3 reshape(float3 signal, constant Curve *curves) {
+    for (int c = 0; c < 3; ++c) {
+        constant Curve &curve = curves[c];
+        if (curve.count > 0)
+            signal[c] = clamp(signal[c], curve.pivots[0], curve.pivots[int(curve.count)-1]);
+    }
+    float3 mapped = signal;
+    for (int c = 0; c < 3; ++c) {
+        constant Curve &curve = curves[c];
+        if (curve.count == 0) continue;
+        float s = signal[c];
+        int i = 0;
+        while (i+2 < int(curve.count) && s >= curve.pivots[i+1]) ++i;
+        constant Segment &segment = curve.segments[i];
+        constant float *k = segment.coeffs;
+        if (segment.order == 0) {
+            mapped[c] = (k[2]*s+k[1])*s+k[0];
+        } else {
+            float4 cross_terms = float4(signal.xxy * signal.yzz, signal.x * signal.y * signal.z);
+            float3 basis = signal;
+            float4 products = cross_terms;
+            mapped[c] = k[0];
+            for (int j = 0; j < int(segment.order); ++j) {
+                constant float *w = k+1+7*j;
+                mapped[c] += dot(basis, float3(w[0],w[1],w[2])) + dot(products, float4(w[3],w[4],w[5],w[6]));
+                basis *= signal;
+                products *= cross_terms;
+            }
+        }
+    }
+    return saturate(mapped);
+}
+
+float3 apply_matrix(constant packed_float3 *rows, float3 value) {
+    return float3(dot(float3(rows[0]),value), dot(float3(rows[1]),value), dot(float3(rows[2]),value));
+}
+
+kernel void dolby_vision(texture2d<float> luma [[texture(0)]],
+                         texture2d<float> chroma [[texture(1)]],
+                         texture2d<float, access::write> out_uv [[texture(2)]],
+                         texture2d<float, access::write> out_y [[texture(3)]],
+                         constant uint2 &transform [[buffer(0)]],
+                         constant DolbyVision &dv [[buffer(1)]],
+                         constant float4 &params [[buffer(2)]],
+                         uint2 p [[thread_position_in_grid]]) {
+    uint2 q = source_pixel(p, uint2(out_y.get_width(), out_y.get_height()), transform);
+    float2 uv = (float2(q) + 0.5 - params.xy) / float2(luma.get_width(), luma.get_height());
+    float3 signal = float3(luma.read(q).r, chroma.sample(linear_filter, uv).rg) * (65535.0f/65536.0f);
+    float3 mapped = reshape(signal, dv.curves) - float3(dv.offset);
+    float3 pq = apply_matrix(dv.nonlinear, mapped);
+    float3 lms = apply_matrix(dv.linear, pq_decode(pq));
+    float3 rgb = float3x3(float3(3.06441879,-0.65612108,0.01736321),
+                           float3(-2.16597676,1.78554118,-0.04725154),
+                           float3(0.10155818,-0.12943749,1.03004253)) * lms;
+    write_p010(out_y, out_uv, p, output_yuv(rgb, params.w != 0), params.z != 0);
 }
 
 struct Regression {

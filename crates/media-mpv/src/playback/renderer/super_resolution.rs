@@ -335,14 +335,6 @@ impl SuperResolutionState {
         Ok(true)
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn native_pq(&self) -> bool {
-        matches!(
-            self.caps.range,
-            Some(media_core::playback::DynamicRange::Pq | media_core::playback::DynamicRange::Hdr10)
-        )
-    }
-
     pub(super) fn prepare_output(
         &mut self,
         mpv: &Mpv,

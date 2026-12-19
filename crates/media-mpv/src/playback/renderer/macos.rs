@@ -8,7 +8,7 @@ use libmpv2::Mpv;
 use media_core::playback::{Frame, SharedFrame, EnhancementState};
 use video_frame::{
     ImportFeedback,
-    macos::{Frame as CoreVideoFrame, Planes},
+    macos::{Planes, Transfer},
 };
 
 use super::RenderContext;
@@ -17,7 +17,7 @@ const POOL_CAPACITY: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FrameLayout {
-    tone_map: bool,
+    hdr_off: bool,
     size: [u32; 2],
     rotation: i64,
     mirrored: bool,
@@ -133,12 +133,12 @@ impl<'mpv> NativeRenderer<'mpv> {
         rotation: i64,
         mirrored: bool,
         native_mode: Option<Mode>,
-        tone_map: bool,
+        hdr_off: bool,
     ) -> Result<Option<Frame>, String> {
         if let Some(error) = self.native.feedback.failure() {
             return Err(format!("CoreVideo 导入失败（{error}）"));
         }
-        let layout = FrameLayout { size, rotation, mirrored, tone_map };
+        let layout = FrameLayout { size, rotation, mirrored, hdr_off };
         let updated =
             self.context.has_frame() || self.native.blocked || self.submission == Submission::Ready;
         if let Some(scaler) = &mut self.scaler {
@@ -218,8 +218,12 @@ impl<'mpv> NativeRenderer<'mpv> {
         let previous = self.layout.replace(layout);
         let force = std::mem::take(&mut self.redraw);
         let feedback = self.native.feedback.clone();
-        let mode = if mode == Mode::Apple {
-            let config = scaler::Config::new(&source, size);
+        let yuv = source.frame.yuv().ok_or("CoreVideo 缺少 YUV 参数")?;
+        let tone_map = hdr_off && yuv.color.transfer == Transfer::Pq;
+        let mode = if yuv.planes != Planes::EightBit || source.dovi.is_some() {
+            Mode::Direct
+        } else if mode == Mode::Apple {
+            let config = scaler::Config::new(&source.frame, size);
             if self.scaler.as_ref().is_none_or(|s| s.config != config) {
                 let wake = self.context.wake.clone().ok_or("超分缺少渲染通知")?;
                 self.scaler = Some(scaler::Scaler::new(config, feedback.clone(), wake)?);
@@ -227,15 +231,13 @@ impl<'mpv> NativeRenderer<'mpv> {
             if let Some(scaler) = &mut self.scaler
                 && scaler.state == EnhancementState::Submitted
             {
-                scaler.submit(source.clone())?;
+                scaler.submit(source.frame.clone())?;
                 self.accept_native(source, mode);
                 return Ok(None);
             }
             Mode::Direct
-        } else if source.yuv().is_some_and(|yuv| yuv.planes == Planes::EightBit) {
-            mode
         } else {
-            Mode::Direct
+            mode
         };
         if !updated
             && !force
@@ -244,10 +246,10 @@ impl<'mpv> NativeRenderer<'mpv> {
         {
             return Ok(None);
         }
-        if mode == Mode::Direct && !mirrored && rotation == 0 && !tone_map {
+        if mode == Mode::Direct && !mirrored && rotation == 0 && !tone_map && source.dovi.is_none() {
             self.trim_metal();
             self.accept_native(source.clone(), mode);
-            return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(source))));
+            return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(source.frame))));
         }
         let filter = match mode {
             Mode::Direct => metal::Filter::Transform { rotation, tone_map },
@@ -283,13 +285,13 @@ impl<'mpv> NativeRenderer<'mpv> {
         }
     }
 
-    fn accept_native(&mut self, source: Arc<CoreVideoFrame>, mode: Mode) {
+    fn accept_native(&mut self, source: corevideo::Source, mode: Mode) {
         self.visible = Some(Presentation { source, mode });
     }
 
     fn submit_metal(
         &mut self,
-        source: Arc<CoreVideoFrame>,
+        source: corevideo::Source,
         filter: metal::Filter,
         mirrored: bool,
         feedback: Arc<ImportFeedback>,
@@ -324,6 +326,6 @@ impl<'mpv> NativeRenderer<'mpv> {
 }
 
 struct Presentation {
-    source: Arc<CoreVideoFrame>,
+    source: corevideo::Source,
     mode: Mode,
 }

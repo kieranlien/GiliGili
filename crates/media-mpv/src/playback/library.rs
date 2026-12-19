@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf};
 
 #[cfg(target_os = "macos")]
-pub(super) const CORE_VIDEO: &std::ffi::CStr = c"mpv_giligili_render_corevideo_v2";
+pub(super) const CORE_VIDEO: &std::ffi::CStr = c"mpv_giligili_render_corevideo_v3";
 
 pub(super) fn load_library() -> io::Result<()> {
     if libmpv2_sys::library().is_some() {

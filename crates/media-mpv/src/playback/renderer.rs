@@ -218,9 +218,9 @@ impl<'mpv> Renderer<'mpv> {
                     }
                     #[cfg(target_os = "macos")]
                     {
-                        let tone_map = sr.native_pq() && sr.hdr == media_core::playback::HdrOutput::Off;
+                        let hdr_off = sr.hdr == media_core::playback::HdrOutput::Off;
                         let frame =
-                            renderer.frame(size, rotation, mirrored, sr.native_mode(), tone_map)?;
+                            renderer.frame(size, rotation, mirrored, sr.native_mode(), hdr_off)?;
                         if let Some(Frame::Shared(SharedFrame::CoreVideo(buffer))) = &frame {
                             buffer.set_sdr_to_hdr(
                                 sr.presentation.range == video_frame::VideoRange::Expand,

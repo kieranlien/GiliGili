@@ -1048,3 +1048,40 @@ fn playing_file_keeps_its_clock_and_output_during_track_switches() {
     drop(player);
     backend.wait_for_stopped_players();
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a single-layer Dolby Vision HEVC clip and VideoToolbox"]
+fn dolby_vision_uses_native_hdr_and_sdr_output() {
+    use media_core::playback::{Frame, SharedFrame, HdrOutput};
+    use video_frame::macos::Transfer;
+
+    let backend = MpvBackend::default();
+    for hardware in [HardwareDecode::Auto, HardwareDecode::AutoCopy, HardwareDecode::Off] {
+        let mut options = video_options(true);
+        options.output.hardware = hardware;
+        let source = Source::File(std::env::var_os("GILIGILI_DOVI_CLIP").unwrap().into());
+        let (player, mut updates) =
+            backend.start(source, String::new(), options, "GiliGili test").unwrap();
+        let mut next = |expected| {
+            let mut pts = None;
+            next_matching(&mut updates, |update| {
+                let Some(frame) = &update.frame else { return false };
+                let Frame::Shared(SharedFrame::CoreVideo(frame)) = frame else {
+                    panic!("Dolby Vision fell back to software output");
+                };
+                let yuv = frame.yuv().unwrap();
+                pts = (yuv.color.transfer == expected).then_some(yuv.pts);
+                pts.is_some()
+            });
+            pts.unwrap()
+        };
+        let pts = next(Transfer::Pq);
+        player.send(Command::SetHdrOutput(HdrOutput::Off));
+        assert_eq!(next(Transfer::Bt1886), pts);
+        player.send(Command::SetHdrOutput(HdrOutput::Auto));
+        assert_eq!(next(Transfer::Pq), pts);
+        drop(player);
+        backend.wait_for_stopped_players();
+    }
+}

@@ -31,6 +31,37 @@ struct NativeFrame {
     max_luma: f32,
     max_cll: f32,
     max_fall: f32,
+    dovi: *const DolbyVision,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct DolbyVision {
+    pub offset: [f32; 3],
+    pub nonlinear: [[f32; 3]; 3],
+    pub linear: [[f32; 3]; 3],
+    pub curves: [Curve; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Curve {
+    pub count: f32,
+    pub pivots: [f32; 9],
+    pub segments: [Segment; 8],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Segment {
+    pub order: f32,
+    pub coeffs: [f32; 22],
+}
+
+#[derive(Clone)]
+pub(super) struct Source {
+    pub frame: Arc<Frame>,
+    pub dovi: Option<Arc<DolbyVision>>,
 }
 
 type Sink = unsafe extern "C" fn(*mut c_void, *const NativeFrame) -> bool;
@@ -63,7 +94,7 @@ impl CoreVideo {
         self.feedback.failure().is_some()
     }
 
-    pub(super) fn frame(&mut self, context: &RenderContext<'_>) -> Result<Option<Arc<Frame>>, String> {
+    pub(super) fn frame(&mut self, context: &RenderContext<'_>) -> Result<Option<Source>, String> {
         self.blocked = false;
         let target = context.next_target();
         let mut request = Request { source: self, frame: Ok(None) };
@@ -84,7 +115,7 @@ impl CoreVideo {
 
 struct Request<'a> {
     source: &'a mut CoreVideo,
-    frame: Result<Option<Arc<Frame>>, String>,
+    frame: Result<Option<Source>, String>,
 }
 
 unsafe extern "C" fn receive_frame(request: *mut c_void, frame: *const NativeFrame) -> bool {
@@ -95,7 +126,7 @@ unsafe extern "C" fn receive_frame(request: *mut c_void, frame: *const NativeFra
 }
 
 impl NativeFrame {
-    unsafe fn receive(&self, source: &mut CoreVideo) -> Result<Option<Arc<Frame>>, String> {
+    unsafe fn receive(&self, source: &mut CoreVideo) -> Result<Option<Source>, String> {
         if !self.pts.is_finite() || self.pts <= i64::MIN as f64 {
             return Err("视频帧时间戳无效".into());
         }
@@ -124,7 +155,12 @@ impl NativeFrame {
             buffer
         };
         Frame::new_yuv(buffer, color, self.pts, self.generation, source.feedback.clone())
-            .map(|frame| Some(Arc::new(frame)))
+            .map(|frame| {
+                Some(Source {
+                    frame: Arc::new(frame),
+                    dovi: unsafe { self.dovi.as_ref() }.map(|mapping| Arc::new(*mapping)),
+                })
+            })
             .ok_or_else(|| "CoreVideo 视频帧格式无效".into())
     }
 

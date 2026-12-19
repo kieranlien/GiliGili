@@ -15,6 +15,7 @@ use video_frame::{
     macos::{Frame, Planes, Yuv},
 };
 
+use super::corevideo::Source;
 use crate::playback::wake::Wake;
 
 type Object<T> = Retained<ProtocolObject<T>>;
@@ -51,6 +52,7 @@ pub(super) struct Metal {
     library: Object<dyn MTLLibrary>,
     transform: Pipeline,
     tone_map: Pipeline,
+    dolby_vision: Option<Pipeline>,
     fsr: Option<Fsr>,
     spatial: Option<Pipeline>,
     restore: Option<Pipeline>,
@@ -86,6 +88,7 @@ impl Metal {
             library,
             transform,
             tone_map,
+            dolby_vision: None,
             fsr: None,
             spatial: None,
             restore: None,
@@ -104,12 +107,13 @@ impl Metal {
 
     pub(super) fn submit(
         &mut self,
-        input: Arc<Frame>,
+        source: Source,
         filter: Filter,
         mirrored: bool,
         feedback: Arc<ImportFeedback>,
         wake: Arc<Wake>,
     ) -> Result<Option<Submission>, String> {
+        let input = source.frame;
         let size = input.size();
         let output_size = match &filter {
             Filter::Transform { rotation, .. } => super::super::orient(size, *rotation),
@@ -209,22 +213,36 @@ impl Metal {
             Filter::Transform { rotation, tone_map } => {
                 let turns = rotation.rem_euclid(360) as u32 / 90;
                 let transform = [turns, u32::from(mirrored)];
-                if *tone_map && yuv.color.transfer == video_frame::macos::Transfer::Pq {
-                    let matrix = yuv.conversion();
+                if source.dovi.is_some() || *tone_map {
+                    let pipeline = if source.dovi.is_some() {
+                        match &self.dolby_vision {
+                            Some(pipeline) => pipeline,
+                            None => self.dolby_vision.insert(pipeline(
+                                &device,
+                                &self.library,
+                                "dolby_vision",
+                            )?),
+                        }
+                    } else {
+                        &self.tone_map
+                    };
+                    let full = yuv.color.range == video_frame::macos::Range::Full;
                     encode(&|encoder| {
                         constants(encoder, 0, &transform);
-                        constants(encoder, 1, matrix.as_flattened());
-                        constants(
-                            encoder,
-                            2,
-                            &[x, y, f32::from(yuv.color.range == video_frame::macos::Range::Full), 0.],
-                        );
-                        dispatch(encoder, &self.tone_map, &[&src[0], &src[1], &dst[1]], &dst[0]);
+                        if let Some(mapping) = source.dovi.as_deref() {
+                            constants(encoder, 1, std::slice::from_ref(mapping));
+                        } else {
+                            constants(encoder, 1, yuv.conversion().as_flattened());
+                        }
+                        constants(encoder, 2, &[x, y, f32::from(full), f32::from(*tone_map)]);
+                        dispatch(encoder, pipeline, &[&src[0], &src[1], &dst[1]], &dst[0]);
                     })?;
-                    yuv.color.primaries = video_frame::macos::Primaries::Bt709;
-                    yuv.color.transfer = video_frame::macos::Transfer::Bt1886;
-                    yuv.color.matrix = video_frame::macos::Matrix::Bt709;
-                    yuv.color.chroma_offset = [0.; 2];
+                    if *tone_map {
+                        yuv.color.primaries = video_frame::macos::Primaries::Bt709;
+                        yuv.color.transfer = video_frame::macos::Transfer::Bt1886;
+                        yuv.color.matrix = video_frame::macos::Matrix::Bt709;
+                    }
+                    yuv.color.chroma_offset = [-0.5; 2];
                 } else {
                     encode(&|encoder| {
                         constants(encoder, 0, &transform);
@@ -747,7 +765,13 @@ mod tests {
 
     fn render(metal: &mut Metal, frame: &Arc<Frame>, filter: Filter, mirrored: bool) -> Arc<Frame> {
         let job = metal
-            .submit(frame.clone(), filter, mirrored, Arc::default(), Wake::new())
+            .submit(
+                Source { frame: frame.clone(), dovi: None },
+                filter,
+                mirrored,
+                Arc::default(),
+                Wake::new(),
+            )
             .unwrap()
             .unwrap();
         job.command.waitUntilCompleted();
@@ -758,7 +782,12 @@ mod tests {
     fn plane_bytes(frame: &Frame, plane: usize) -> Vec<u8> {
         let buffer = frame.image_buffer();
         let flags = CVPixelBufferLockFlags::ReadOnly;
-        let w = frame.size()[0] as usize;
+        let bytes = if frame.yuv().unwrap().planes == Planes::TenBit {
+            2
+        } else {
+            1
+        };
+        let w = frame.size()[0] as usize * bytes;
         let h = CVPixelBufferGetHeightOfPlane(buffer, plane);
         let mut values = Vec::with_capacity(w * h);
         unsafe {
@@ -771,6 +800,65 @@ mod tests {
             assert_eq!(CVPixelBufferUnlockBaseAddress(buffer, flags), kCVReturnSuccess);
         }
         values
+    }
+
+    #[test]
+    fn dolby_vision_maps_segments_and_multivariate_curves_before_pq_output() {
+        use super::super::corevideo::DolbyVision;
+
+        if MTLCreateSystemDefaultDevice().is_none() {
+            return;
+        }
+        let mut metal = Metal::new().unwrap();
+        let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut mapping = DolbyVision {
+            nonlinear: identity,
+            linear: identity,
+            ..Default::default()
+        };
+        let luma = &mut mapping.curves[0];
+        luma.count = 3.;
+        luma.pivots[..3].copy_from_slice(&[0., 0.5, 1.]);
+        luma.segments[0].coeffs[1] = 0.1875;
+        luma.segments[1].coeffs[2] = 1.;
+        for curve in &mut mapping.curves[1..] {
+            curve.count = 2.;
+            curve.pivots[1] = 1.;
+            curve.segments[0].order = 2.;
+            curve.segments[0].coeffs[8] = 1.;
+        }
+        let source = Source { frame: sample(true), dovi: Some(Arc::new(mapping)) };
+        let job = metal
+            .submit(
+                source,
+                Filter::Transform { rotation: 0, tone_map: false },
+                false,
+                Arc::default(),
+                Wake::new(),
+            )
+            .unwrap()
+            .unwrap();
+        job.command.waitUntilCompleted();
+        assert!(job.complete().unwrap());
+        let yuv = job.frame.yuv().unwrap();
+        assert_eq!(yuv.color.transfer, Transfer::Pq);
+        assert_eq!((yuv.pts, yuv.generation), (2.5, 7));
+        assert_eq!(yuv.color.chroma_offset, [-0.5; 2]);
+        let codes = |plane| {
+            plane_bytes(&job.frame, plane)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&bytes| u16::from_ne_bytes(bytes) >> 6)
+                .collect::<Vec<_>>()
+        };
+        let y = codes(0);
+        let uv = codes(1);
+        for (x, expected) in [(0, 95), (16, 557)] {
+            assert!(y[x].abs_diff(expected) <= 1);
+            assert!(uv[x].abs_diff(512) <= 1);
+            assert!(uv[x + 1].abs_diff(512) <= 1);
+        }
     }
 
     #[test]
