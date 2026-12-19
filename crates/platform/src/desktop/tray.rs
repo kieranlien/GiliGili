@@ -301,6 +301,7 @@ mod linux {
                 online: online.clone(),
                 lost: lost.clone(),
             }
+            .disable_dbus_name(crate::flatpak_id().is_some())
             .spawn()
             .await
             .map_err(CreateError::Native)?;
@@ -317,13 +318,8 @@ mod linux {
 
         pub(super) async fn recv(&self) -> Result<Event<A>, RecvError> {
             loop {
-                match self.events.recv().await? {
-                    Selection::Toggle => return Ok(Event::Command(TrayCommand::ToggleWindow)),
-                    Selection::Menu(revision, command) if revision == self.revision => {
-                        return Ok(Event::Command(command));
-                    }
-                    Selection::Menu(..) => {}
-                    Selection::Offline => return Ok(Event::Offline),
+                if let Some(event) = self.events.recv().await?.into_event(self.revision) {
+                    return Ok(event);
                 }
             }
         }
@@ -359,6 +355,29 @@ mod linux {
         Toggle,
         Menu(u64, TrayCommand<A>),
         Offline,
+    }
+
+    impl<A> Selection<A> {
+        fn into_event(self, current: u64) -> Option<Event<A>> {
+            match self {
+                Self::Toggle => Some(Event::Command(TrayCommand::ToggleWindow)),
+                Self::Menu(_, TrayCommand::Quit) => Some(Event::Command(TrayCommand::Quit)),
+                Self::Menu(revision, command) if revision == current => Some(Event::Command(command)),
+                Self::Menu(..) => None,
+                Self::Offline => Some(Event::Offline),
+            }
+        }
+    }
+
+    #[test]
+    fn menu_refresh_preserves_quit_but_discards_stale_actions() {
+        let quit = Selection::<()>::Menu(1, TrayCommand::Quit);
+        assert!(matches!(quit.into_event(2), Some(Event::Command(TrayCommand::Quit))));
+        assert!(Selection::Menu(1, TrayCommand::Run(())).into_event(2).is_none());
+        assert!(matches!(
+            Selection::Menu(2, TrayCommand::Run(())).into_event(2),
+            Some(Event::Command(TrayCommand::Run(())))
+        ));
     }
 
     struct StatusNotifier<A> {
@@ -432,9 +451,7 @@ mod linux {
                     let label = label.replace('_', "__");
                     let command = command.clone();
                     let activate = Box::new(move |tray: &mut StatusNotifier<A>| {
-                        if tray.revision == revision {
-                            let _ = tray.sender.try_send(Selection::Menu(revision, command.clone()));
-                        }
+                        let _ = tray.sender.try_send(Selection::Menu(revision, command.clone()));
                     });
                     match checked {
                         Some(checked) => CheckmarkItem {
