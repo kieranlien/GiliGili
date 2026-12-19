@@ -171,9 +171,20 @@ const INTERACTION: &[ShortcutSpec] = &[
     (Shortcut::CopyTimeLink, "复制当前时间点链接", &["shift-c"]),
 ];
 
+const PREVIOUS_EPISODE: &str = if cfg!(target_os = "macos") {
+    "cmd-["
+} else {
+    "ctrl-["
+};
+const NEXT_EPISODE: &str = if cfg!(target_os = "macos") {
+    "cmd-]"
+} else {
+    "ctrl-]"
+};
+
 const ADVANCED: &[ShortcutSpec] = &[
-    (Shortcut::PreviousEpisode, "上一集", &["["]),
-    (Shortcut::NextEpisode, "下一集", &["]"]),
+    (Shortcut::PreviousEpisode, "上一集", &[PREVIOUS_EPISODE, "["]),
+    (Shortcut::NextEpisode, "下一集", &[NEXT_EPISODE, "]"]),
     (Shortcut::Stats, "视频统计信息", &["shift-i"]),
 ];
 
@@ -182,12 +193,12 @@ pub fn player_shortcuts() -> impl Iterator<Item = ShortcutSpec> {
 }
 
 const BACK: &str = if cfg!(target_os = "macos") {
-    "secondary-["
+    PREVIOUS_EPISODE
 } else {
     "alt-left"
 };
 const FORWARD: &str = if cfg!(target_os = "macos") {
-    "secondary-]"
+    NEXT_EPISODE
 } else {
     "alt-right"
 };
@@ -785,6 +796,7 @@ pub fn bind_application_keys(cx: &mut App) {
                 }
             };
             let protect_input = !(stroke.modifiers.platform || stroke.modifiers.control);
+            let context = overrides.application_context(shortcut);
             bindings.extend(native_binding_keys(key).filter_map(|key| {
                 if matches!(
                     action,
@@ -793,7 +805,7 @@ pub fn bind_application_keys(cx: &mut App) {
                 {
                     load_binding(&key, (shortcut.action)(), None, cx)
                 } else {
-                    scoped_binding(&key, (shortcut.action)(), shortcut.context, protect_input, cx)
+                    scoped_binding(&key, (shortcut.action)(), context, protect_input, cx)
                 }
             }));
         }
@@ -854,6 +866,23 @@ where
 }
 
 impl ShortcutBindings {
+    pub fn history_yields_to_episodes(&self, action: Shortcut) -> bool {
+        let episode = match action {
+            Shortcut::Back if BACK == PREVIOUS_EPISODE => Shortcut::PreviousEpisode,
+            Shortcut::Forward if FORWARD == NEXT_EPISODE => Shortcut::NextEpisode,
+            _ => return false,
+        };
+        !self.is_modified(episode) && !self.is_modified(action)
+    }
+
+    fn application_context(&self, shortcut: &ApplicationShortcut) -> &'static str {
+        if self.history_yields_to_episodes(shortcut.spec.0) {
+            "Global && !EpisodeNavigation"
+        } else {
+            shortcut.context
+        }
+    }
+
     pub fn label(&self, action: Shortcut, os: OperatingSystem) -> Option<String> {
         let (_, _, defaults) = player_shortcuts()
             .chain(application_shortcuts())
@@ -1048,8 +1077,8 @@ fn key_name(event: &Keystroke) -> &str {
     match event.key.as_str() {
         "comma" => ",",
         "period" => ".",
-        "bracketleft" => "[",
-        "bracketright" => "]",
+        "bracketleft" | "【" => "[",
+        "bracketright" | "】" => "]",
         key => key,
     }
 }
@@ -1112,6 +1141,51 @@ mod tests {
         let physical = parsed_key("secondary-shift-=").unwrap();
         assert_eq!(parsed_key("secondary-+"), Some(physical.clone()));
         assert!(native_binding_keys("secondary-+").any(|key| key == physical));
+    }
+
+    #[test]
+    fn episode_shortcuts_keep_plain_brackets_and_respect_overrides() {
+        for (episode, symbol, alias) in [
+            (Shortcut::PreviousEpisode, "[", "【"),
+            (Shortcut::NextEpisode, "]", "】"),
+        ] {
+            let (_, _, defaults) = player_shortcuts().find(|s| s.0 == episode).unwrap();
+            let modified = parsed_key(&format!("secondary-{symbol}")).unwrap();
+            assert_eq!(parsed_key(&format!("secondary-{alias}")), Some(modified.clone()));
+            let mut bindings = ShortcutBindings::default();
+            assert_eq!(
+                bindings.keys(episode, defaults).collect::<Vec<_>>(),
+                [modified.as_str(), symbol]
+            );
+            bindings.assign(episode, "shift-n".into());
+            assert_eq!(bindings.keys(episode, defaults).collect::<Vec<_>>(), ["shift-n"]);
+            bindings.unbind(episode);
+            assert!(bindings.keys(episode, defaults).next().is_none());
+        }
+    }
+
+    #[test]
+    fn history_yields_only_to_an_active_episode_binding() {
+        for (history, episode) in [
+            (Shortcut::Back, Shortcut::PreviousEpisode),
+            (Shortcut::Forward, Shortcut::NextEpisode),
+        ] {
+            let action = APPLICATION.iter().find(|s| s.spec.0 == history).unwrap();
+            let global = KeyContext::parse("Global").unwrap();
+            let audio = KeyContext::parse("Global Settings EpisodeNavigation").unwrap();
+            let video = KeyContext::parse("PlayerControls EpisodeNavigation").unwrap();
+            let mut bindings = ShortcutBindings::default();
+            let predicate = context_predicate(bindings.application_context(action), false);
+            assert!(predicate.depth_of(std::slice::from_ref(&global)).is_some());
+            assert_eq!(
+                predicate.depth_of(std::slice::from_ref(&audio)).is_none(),
+                cfg!(target_os = "macos")
+            );
+            assert_eq!(predicate.depth_of(&[global, video]).is_none(), cfg!(target_os = "macos"));
+            bindings.unbind(episode);
+            let predicate = context_predicate(bindings.application_context(action), false);
+            assert!(predicate.depth_of(&[audio]).is_some());
+        }
     }
 
     #[test]
