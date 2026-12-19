@@ -9,7 +9,10 @@ runs:
       run: |
         case "$RUNNER_OS" in
           Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
-          macOS) versions=$MACOSX_DEPLOYMENT_TARGET ;;
+          macOS)
+            versions=$(plutil -extract LSMinimumSystemVersion raw scripts/macos/Info.plist)
+            echo "MACOSX_DEPLOYMENT_TARGET=$versions" >> "$GITHUB_ENV"
+            ;;
           Windows)
             export PATH="$(cygpath -u "$MINGW_BIN"):$PATH"
             packages=(libass shaderc spirv-cross-c-shared)

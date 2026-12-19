@@ -123,8 +123,6 @@ jobs:
 
   macos-arm64:
     runs-on: macos-15
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
     timeout-minutes: 90
     steps:
       - *checkout

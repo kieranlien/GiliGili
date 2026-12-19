@@ -22,7 +22,10 @@ source "$scripts/fetch-source"
 
 case $(uname -s) in
     Darwin)
-        export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0}
+        if [[ -z ${MACOSX_DEPLOYMENT_TARGET:-} ]]; then
+            MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$scripts/macos/Info.plist")
+        fi
+        export MACOSX_DEPLOYMENT_TARGET
         export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
         unset PKG_CONFIG_PATH
         gl=disabled

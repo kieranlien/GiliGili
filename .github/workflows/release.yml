@@ -303,7 +303,6 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
             package: macos-arm64.dmg
-            deployment_target: &macos-target '13.0'
           - runner: windows-2025
             target: x86_64-pc-windows-gnu
             package: windows-x64.exe
@@ -317,7 +316,6 @@ jobs:
       BUILD_SYSTEM: ${{ matrix.runner }}
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
       WINDOWS_MSIX_NAME: ${{ matrix.msix }}
       RELEASE_PROFILE: dist
 
@@ -394,13 +392,17 @@ jobs:
           arch=$(uname -m)
           for file in MacOS/giligili Frameworks/*.dylib; do
             lipo "$file" -verify_arch "$arch"
-            otool -arch "$arch" -l "$file" | awk -v file="$file" '
+            otool -arch "$arch" -l "$file" | awk -v file="$file" -v target="$MACOSX_DEPLOYMENT_TARGET" '
+              BEGIN { split(target, limit, /[.]/) }
               $2 == "LC_VERSION_MIN_MACOSX" { legacy = 1 }
               $1 == "minos" || (legacy && $1 == "version") {
                 print file " requires macOS " $2
                 split($2, v, /[.]/)
                 found = 1
-                if (v[1] > 13 || (v[1] == 13 && (v[2] > 3 || (v[2] == 3 && v[3] > 0)))) exit 1
+                for (i = 1; i <= 3; i++) {
+                  if (v[i] + 0 > limit[i] + 0) exit 1
+                  if (v[i] + 0 < limit[i] + 0) break
+                }
                 legacy = 0
               }
               END { if (!found) exit 1 }
@@ -465,7 +467,6 @@ jobs:
       RUST_TARGET: x86_64-apple-darwin
       ARTIFACT_NAME: giligili-macos-x64.dmg
       RELEASE_PROFILE: dist
-      MACOSX_DEPLOYMENT_TARGET: *macos-target
     steps:
       - *checkout
       - name: Install Intel macOS build tools

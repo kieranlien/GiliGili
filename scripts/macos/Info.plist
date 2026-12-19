@@ -4,6 +4,8 @@
 <dict>
     <key>NSIsTouchNative</key>
     <true/>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
     <key>LSEnvironment</key>
     <dict>
         <key>MallocSpaceEfficient</key>
