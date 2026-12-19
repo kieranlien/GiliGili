@@ -2381,7 +2381,9 @@ impl Render for MainView {
                 .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx).0)
         });
         let (titlebar, toolbar) = if let Some(titlebar) = titlebar {
-            let titlebar = self.style_toolbar_titlebar(titlebar, palette, cx).children(toolbar);
+            let titlebar = self
+                .style_toolbar_titlebar(titlebar, palette, window, cx)
+                .children(toolbar);
             (Some(titlebar), None)
         } else {
             (None, toolbar)

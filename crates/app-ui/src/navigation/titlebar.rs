@@ -197,16 +197,21 @@ impl MainView {
         &self,
         titlebar: TitleBar,
         palette: Palette,
+        window: &Window,
         cx: &App,
     ) -> TitleBar {
         let inset = px(TITLEBAR_START_INSET);
+        let grain = ui::wallpaper::navigation_grain(palette).map(|grain| {
+            let (left, right) = titlebar_insets(window, cx);
+            grain.left(px(-left)).right(px(-right))
+        });
         let titlebar = titlebar
             .h(px(self.toolbar_height()))
             .bg(palette.navigation_material(gpui_kit::Axis::Horizontal))
             .border_b_1()
             .border_color(palette.navigation_divider())
             .window_controls_divider(palette.panel_border())
-            .children(ui::wallpaper::navigation_grain(palette));
+            .children(grain);
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             titlebar.pl(inset)
         } else {
