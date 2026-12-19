@@ -25,18 +25,23 @@ static bool compile(ncnn::Pipeline &pipeline, const char *shader, int length, co
     return !pipeline.create(spirv.data(), spirv.size() * 4, {});
 }
 
+static int startup_error(uint8_t code) {
+    const uint8_t message[] = {'G', 'G', 'F', 'E', code};
+    std::fwrite(message, sizeof(message), 1, stdout);
+    std::fflush(stdout);
+    return code;
+}
+
 static int run() {
-    if (ncnn::get_gpu_count() < 1 || !ncnn::get_gpu_device()) return 2;
+    if (ncnn::get_gpu_count() < 1 || !ncnn::get_gpu_device()) return startup_error(2);
     ncnn::Net net;
     net.opt.use_vulkan_compute = true;
     net.opt.use_fp16_storage = true;
     net.opt.use_fp16_arithmetic = false;
     net.opt.num_threads = 2;
     net.set_vulkan_device(ncnn::get_default_gpu_index());
-    if (net.register_custom_layer("rife.Warp", Warp_layer_creator)) return 3;
-    int scale = std::getchar();
-    if (scale != 1 && scale != 2 && scale != 4) return 4;
-    if (net.load_param("flownet.param") || net.load_model("flownet.bin")) return 5;
+    if (net.register_custom_layer("rife.Warp", Warp_layer_creator)) return startup_error(3);
+    if (net.load_param("flownet.param") || net.load_model("flownet.bin")) return startup_error(5);
     auto device = ncnn::get_gpu_device();
     auto opt = net.opt;
     ncnn::VkBlobAllocator blobs(device);
@@ -45,7 +50,11 @@ static int run() {
     opt.staging_vkallocator = &staging;
     ncnn::Pipeline prepare(device), compose(device);
     if (!compile(prepare, prepare_comp_data, sizeof(prepare_comp_data), opt) ||
-        !compile(compose, compose_comp_data, sizeof(compose_comp_data), opt)) return 6;
+        !compile(compose, compose_comp_data, sizeof(compose_comp_data), opt)) return startup_error(6);
+
+    if (std::fwrite("GGFI\1", 5, 1, stdout) != 1 || std::fflush(stdout)) return 1;
+    int scale = std::getchar();
+    if (scale != 1 && scale != 2 && scale != 4) return 4;
 
     Frame previous;
     ncnn::VkMat phase;
@@ -108,8 +117,7 @@ int main() {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    if (std::fwrite("GGFI\1", 5, 1, stdout) != 1 || std::fflush(stdout)) return 1;
-    if (ncnn::create_gpu_instance()) return 2;
+    if (ncnn::create_gpu_instance()) return startup_error(2);
     int result = run();
     ncnn::destroy_gpu_instance();
     return result;

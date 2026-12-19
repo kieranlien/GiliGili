@@ -45,12 +45,10 @@ impl Generator for Rife {
         if state != State::Active {
             return Ok((pair.previous, state));
         }
-        let output = self
-            .0
-            .as_mut()
-            .ok_or(State::Failed)?
-            .run(a, b)
-            .map_err(|_| State::Failed)?;
+        let output = self.0.as_mut().ok_or(State::Failed)?.run(a, b).map_err(|error| {
+            eprintln!("RIFE 推理失败（{error}）");
+            State::Failed
+        })?;
         Ok((Arc::new(output), State::Active))
     }
 }

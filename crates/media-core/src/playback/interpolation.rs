@@ -90,6 +90,7 @@ pub enum State {
     Color,
     Unsupported,
     Missing,
+    VulkanUnavailable,
     Failed,
     Overloaded,
     Late,
@@ -111,6 +112,7 @@ impl State {
             Self::Color => "仅支持 8 位 SDR",
             Self::Unsupported => "设备或帧格式不支持",
             Self::Missing => "需要安装组件",
+            Self::VulkanUnavailable => "Vulkan 不可用 · 请检查显卡驱动",
             Self::Failed => "引擎异常 · 稍后重试",
             Self::Overloaded => "负载过高 · 冷却中",
             Self::Late => "推理超时",
@@ -120,6 +122,13 @@ impl State {
 
     pub fn doubled(self) -> bool {
         matches!(self, Self::Active | Self::Static | Self::Cut)
+    }
+
+    pub fn requires_restart(self) -> bool {
+        matches!(
+            self,
+            Self::Failed | Self::Missing | Self::Unsupported | Self::VulkanUnavailable
+        )
     }
 }
 
@@ -213,7 +222,7 @@ impl Load {
 
     pub fn outcome(&mut self, now: Instant, quality: Quality, state: State) {
         match state {
-            State::Failed | State::Missing | State::Unsupported => {
+            state if state.requires_restart() => {
                 self.cooldown = Some((now + Duration::from_secs(15), state));
             }
             State::Late => {

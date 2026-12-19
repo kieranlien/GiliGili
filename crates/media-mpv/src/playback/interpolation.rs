@@ -271,7 +271,7 @@ impl<G: Generator> Pipeline<G> {
                 Some(image)
             }
             Err(state) => {
-                if matches!(state, State::Failed | State::Unsupported | State::Missing) {
+                if state.requires_restart() {
                     self.worker = None;
                 }
                 self.report.state = state;

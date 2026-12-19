@@ -190,7 +190,7 @@ fn uninstall(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn unpack(bytes: &[u8], directory: &Path) -> io::Result<()> {
+fn prepare_worker(bytes: &[u8], directory: &Path) -> io::Result<Command> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))?;
     for name in ["worker", "flownet.param", "flownet.bin"] {
         let file = zip.by_name(name)?;
@@ -209,7 +209,37 @@ fn unpack(bytes: &[u8], directory: &Path) -> io::Result<()> {
             writer.set_permissions(fs::Permissions::from_mode(0o700))?;
         }
     }
-    Ok(())
+    let mut command = Command::new(directory.join(PROGRAM));
+    command.current_dir(directory);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let loader = std::env::current_exe()?.with_file_name("vulkan-1.dll");
+        if loader.is_file() {
+            fs::copy(loader, directory.join("vulkan-1.dll"))?;
+        }
+        command.creation_flags(0x08000000);
+    }
+    Ok(command)
+}
+
+fn startup_error(error: io::Error) -> State {
+    eprintln!("RIFE 初始化失败（{error}）");
+    State::Failed
+}
+
+fn check_startup(mut output: impl Read) -> Result<(), State> {
+    let mut message = [0; 5];
+    output.read_exact(&mut message).map_err(startup_error)?;
+    match &message {
+        b"GGFI\x01" => Ok(()),
+        b"GGFE\x02" => Err(State::VulkanUnavailable),
+        [b'G', b'G', b'F', b'E', code] => {
+            eprintln!("RIFE 初始化失败（组件错误码 {code}）");
+            Err(State::Failed)
+        }
+        _ => Err(startup_error(io::Error::other("不兼容的插帧组件"))),
+    }
 }
 
 pub(super) struct Process {
@@ -225,29 +255,31 @@ impl Process {
     pub(super) fn start(quality: Quality) -> Result<Self, State> {
         let bytes = installed()?;
         let cache = directory().map_err(|_| State::Failed)?.join("sessions");
-        fs::create_dir_all(&cache).map_err(|_| State::Failed)?;
+        fs::create_dir_all(&cache).map_err(startup_error)?;
         let temp = tempfile::Builder::new()
             .prefix("rife-")
             .tempdir_in(cache)
-            .map_err(|_| State::Failed)?;
-        Self::open(&bytes, temp, quality).map_err(|error| {
-            eprintln!("RIFE 初始化失败（{}）", error.kind());
-            State::Failed
-        })
+            .map_err(startup_error)?;
+        Self::open(&bytes, temp, quality)
     }
 
-    fn open(bytes: &[u8], temp: TempDir, quality: Quality) -> io::Result<Self> {
+    fn open(bytes: &[u8], temp: TempDir, quality: Quality) -> Result<Self, State> {
+        let mut process = Self::spawn(bytes, temp, quality).map_err(startup_error)?;
+        check_startup(&mut process.output)?;
+        let scale = match quality {
+            Quality::Performance => 4,
+            Quality::Balanced => 2,
+            _ => 1,
+        };
+        process.input.write_all(&[scale]).map_err(startup_error)?;
+        process.watchdog.send(None).map_err(|_| State::Failed)?;
+        Ok(process)
+    }
+
+    fn spawn(bytes: &[u8], temp: TempDir, quality: Quality) -> io::Result<Self> {
         let lock = fs::File::create_new(temp.path().join("lock"))?;
         lock.lock()?;
-        unpack(bytes, temp.path())?;
-        let mut command = Command::new(temp.path().join(PROGRAM));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command
-            .current_dir(temp.path())
+        let mut child = prepare_worker(bytes, temp.path())?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -269,26 +301,14 @@ impl Process {
             drop(lock);
             drop(temp);
         })?;
-        let mut process = Self {
+        Ok(Self {
             previous: Weak::new(),
             input,
             output,
             watchdog,
             timeout: STARTUP_TIMEOUT,
             quality,
-        };
-        let mut version = [0; 5];
-        process.output.read_exact(&mut version)?;
-        if &version != b"GGFI\x01" {
-            return Err(io::Error::other("不兼容的插帧组件"));
-        }
-        process.input.write_all(&[match quality {
-            Quality::Performance => 4,
-            Quality::Balanced => 2,
-            _ => 1,
-        }])?;
-        process.watchdog.send(None).map_err(io::Error::other)?;
-        Ok(process)
+        })
     }
 
     pub(super) fn run(
@@ -321,6 +341,12 @@ impl Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires signed RIFE package, Vulkan loader and VK_LOADER_DRIVERS_DISABLE=*"]
+    fn worker_rejects_startup_without_a_vulkan_driver() {
+        assert_eq!(Process::start(Quality::Performance).err(), Some(State::VulkanUnavailable));
+    }
 
     #[test]
     #[ignore = "requires signed RIFE package and Vulkan"]
