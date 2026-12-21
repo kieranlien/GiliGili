@@ -330,10 +330,10 @@ impl ScrollAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{TestAppContext, TestDispatcher};
 
     #[test]
     fn a_native_exit_does_not_claim_the_next_window_fullscreen() {
-        use gpui_kit::{TestAppContext, TestDispatcher};
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.add_empty_window().update(|window, _| {
             let mut mode = None;
@@ -347,7 +347,6 @@ mod tests {
 
     #[test]
     fn player_returns_to_the_existing_window_fullscreen_state() {
-        use gpui_kit::{TestAppContext, TestDispatcher};
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.add_empty_window().update(|window, _| {
             for already_fullscreen in [false, true] {
