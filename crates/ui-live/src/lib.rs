@@ -259,7 +259,10 @@ impl LiveView {
                 }
                 view.refresh_controls(window, cx);
             }),
-            cx.observe_window_bounds(window, |view, window, cx| view.sync_menu_controls(window, cx)),
+            cx.observe_window_bounds(window, |view, window, cx| {
+                FullscreenMode::sync(&mut view.fullscreen, window);
+                view.sync_menu_controls(window, cx);
+            }),
         ];
         let chat = Chat::new(window, cx);
         let (room, theater) = visit.presentation(prefs.layouts.live);

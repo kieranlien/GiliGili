@@ -27,6 +27,10 @@ impl LiveView {
         FullscreenMode::active(self.fullscreen, window)
     }
 
+    pub fn owns_native_fullscreen(&self) -> bool {
+        self.fullscreen == Some(FullscreenMode::Native)
+    }
+
     pub fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_fullscreen(FullscreenMode::Native, window, cx);
     }

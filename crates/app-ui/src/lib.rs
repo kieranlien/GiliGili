@@ -1636,6 +1636,13 @@ impl MainView {
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         let visit_id = self.history.current_visit_id();
         let route = self.history.current().clone();
+        let exit_fullscreen = departure != Departure::FullscreenPlayback
+            && window.is_fullscreen()
+            && match &route {
+                Route::Detail { view, .. } => view.read(cx).owns_native_fullscreen(),
+                Route::Live { view, .. } => view.read(cx).owns_native_fullscreen(),
+                _ => false,
+            };
         let background = match &route {
             Route::Detail { view, _subscriptions } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
@@ -1687,7 +1694,7 @@ impl MainView {
             self.background_playback =
                 Some(BackgroundPlayback::new(visit_id, route.clone(), presentation, window, cx));
         }
-        if departure != Departure::FullscreenPlayback && window.is_fullscreen() && route.is_playback() {
+        if exit_fullscreen {
             window.toggle_fullscreen();
         }
     }

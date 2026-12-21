@@ -51,20 +51,32 @@ pub enum FullscreenMode {
 
 impl FullscreenMode {
     pub fn active(mode: Option<Self>, window: &Window) -> bool {
-        mode == Some(Self::InApp) || window.is_fullscreen()
+        match mode {
+            Some(Self::InApp) => true,
+            Some(Self::Native) => window.is_fullscreen(),
+            None => false,
+        }
+    }
+
+    pub fn sync(mode: &mut Option<Self>, window: &Window) {
+        if *mode == Some(Self::Native)
+            && !window.is_fullscreen_transitioning()
+            && !window.is_fullscreen()
+        {
+            *mode = None;
+        }
     }
 
     pub fn toggle(mode: &mut Option<Self>, target: Self, window: &Window) {
         if Self::active(*mode, window) {
-            *mode = None;
-            if window.is_fullscreen() {
+            if mode.take() == Some(Self::Native) {
                 window.toggle_fullscreen();
             }
+        } else if target == Self::Native && !window.is_fullscreen() {
+            *mode = Some(Self::Native);
+            window.toggle_fullscreen();
         } else {
-            *mode = Some(target);
-            if target == Self::Native {
-                window.toggle_fullscreen();
-            }
+            *mode = Some(Self::InApp);
         }
     }
 }
@@ -318,6 +330,46 @@ impl ScrollAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_native_exit_does_not_claim_the_next_window_fullscreen() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.add_empty_window().update(|window, _| {
+            let mut mode = None;
+            FullscreenMode::toggle(&mut mode, FullscreenMode::Native, window);
+            window.toggle_fullscreen();
+            FullscreenMode::sync(&mut mode, window);
+            window.toggle_fullscreen();
+            assert!(!FullscreenMode::active(mode, window));
+        });
+    }
+
+    #[test]
+    fn player_returns_to_the_existing_window_fullscreen_state() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.add_empty_window().update(|window, _| {
+            for already_fullscreen in [false, true] {
+                if already_fullscreen {
+                    window.toggle_fullscreen();
+                }
+                for target in [FullscreenMode::Native, FullscreenMode::InApp] {
+                    let mut mode = None;
+                    assert!(!FullscreenMode::active(mode, window));
+                    FullscreenMode::toggle(&mut mode, target, window);
+                    assert!(FullscreenMode::active(mode, window));
+                    assert_eq!(
+                        window.is_fullscreen(),
+                        already_fullscreen || target == FullscreenMode::Native
+                    );
+                    FullscreenMode::toggle(&mut mode, FullscreenMode::Native, window);
+                    assert!(!FullscreenMode::active(mode, window));
+                    assert_eq!(window.is_fullscreen(), already_fullscreen);
+                }
+            }
+        });
+    }
 
     #[test]
     fn touch_pan_commits_only_on_release_and_ignores_momentum() {

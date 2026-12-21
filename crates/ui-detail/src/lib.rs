@@ -718,7 +718,10 @@ impl DetailView {
                 }
                 view.refresh_controls(window, cx);
             }),
-            cx.observe_window_bounds(window, |view, window, cx| view.sync_menu_controls(window, cx)),
+            cx.observe_window_bounds(window, |view, window, cx| {
+                view.sync_fullscreen(window);
+                view.sync_menu_controls(window, cx);
+            }),
         ];
         let comment_link = anchor
             .zip(mode.video_link())

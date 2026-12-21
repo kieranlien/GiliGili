@@ -59,14 +59,19 @@ impl DetailView {
         FullscreenMode::active(self.fullscreen.mode, window)
     }
 
+    pub fn owns_native_fullscreen(&self) -> bool {
+        self.fullscreen.mode == Some(FullscreenMode::Native)
+    }
+
+    pub(super) fn sync_fullscreen(&mut self, window: &Window) {
+        FullscreenMode::sync(&mut self.fullscreen.mode, window);
+    }
+
     pub fn player_continuation(&self, window: &Window) -> PlayerContinuation {
-        let fullscreen = if self.fullscreen.mode == Some(FullscreenMode::InApp) {
-            Some(FullscreenMode::InApp)
-        } else if window.is_fullscreen() && !window.is_fullscreen_transitioning() {
-            Some(FullscreenMode::Native)
-        } else {
-            None
-        };
+        let fullscreen = self.fullscreen.mode.filter(|mode| {
+            *mode == FullscreenMode::InApp
+                || (window.is_fullscreen() && !window.is_fullscreen_transitioning())
+        });
         PlayerContinuation {
             mode: fullscreen,
             layout: self.layout,
