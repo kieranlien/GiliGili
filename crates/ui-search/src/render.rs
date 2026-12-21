@@ -27,7 +27,6 @@ use ui_kit::{
         grid::selection_outline,
     },
 };
-use chrono::Local;
 
 use super::{
     BrowseHints, Results, ResultsState, SearchAccount, SearchView, cards::ResultCard,
@@ -478,7 +477,9 @@ impl SearchView {
         let ResultCard { index, item, keyword, ref focus, selected } = result;
         let palette = self.palette;
         let menu = focus.as_ref().and_then(|_| Self::video_menu(index, item, video, cx));
-        let cover = tile.cover(item.cover.as_deref(), None, video.duration);
+        let cover = tile
+            .cover(item.cover.as_deref(), None, video.duration)
+            .children(tile.cover_metrics(video.views, None));
         let title = tile
             .title_container(tile.title_line * 2., palette)
             .child(self.highlighted_title(&item.title, keyword));
@@ -506,16 +507,7 @@ impl SearchView {
                             .text_color(rgb(palette.ink))
                             .children(video.author.clone()),
                     )
-                    .children(video.views.map(|count| tile.metric(IconName::Eye, count)))
-                    .children(video.published.map(|date| {
-                        let date = date.with_timezone(&Local).format("%Y-%m");
-                        let label = if video.views.is_some() {
-                            format!("· {date}")
-                        } else {
-                            date.to_string()
-                        };
-                        div().flex_none().child(label)
-                    }))
+                    .children(video.published.map(VideoTile::publication_date))
                     .children(
                         menu.as_ref()
                             .map(|menu| menu.trigger(tile.more_button("search-video-more"))),

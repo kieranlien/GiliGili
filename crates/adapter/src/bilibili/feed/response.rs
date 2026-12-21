@@ -149,7 +149,7 @@ pub(super) fn app_card(row: &Value) -> Option<Card> {
         views: text(&row["cover_left_text_1"]).and_then(display_count),
         danmaku: text(&row["cover_left_text_2"]).and_then(display_count),
         likes: None,
-        published: None,
+        published: row["pubdate"].as_i64().filter(|date| *date > 0),
         category: text(&args["tname"]).map(str::to_owned),
         reason,
         badge,
@@ -337,6 +337,20 @@ fn display_count(value: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn app_video_cards_keep_positive_publication_dates() {
+        let mut row = json!({"card_goto": "av", "param": "12", "title": "video"});
+        for (date, expected) in [
+            (json!(1_754_006_400), Some(1_754_006_400)),
+            (json!(0), None),
+            (json!(-1), None),
+            (Value::Null, None),
+        ] {
+            row["pubdate"] = date;
+            assert_eq!(app_card(&row).unwrap().published, expected);
+        }
+    }
 
     #[test]
     fn weekly_issue_trims_subject_and_defaults_when_unavailable() {

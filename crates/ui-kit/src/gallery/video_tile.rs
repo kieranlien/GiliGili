@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
     AnyElement, Div, FontWeight, Pixels, SharedString, TextOverflow, TextStyle, Window,
     assets::IconName,
@@ -143,7 +144,37 @@ impl VideoTile {
             .when(palette.has_wallpaper(), |row| row.font_weight(FontWeight::MEDIUM))
     }
 
-    pub fn metric(self, icon: IconName, count: u64) -> Div {
+    pub fn publication_date(date: DateTime<Utc>) -> Div {
+        div()
+            .flex_none()
+            .child(date.with_timezone(&Local).format("%Y-%m-%d").to_string())
+    }
+
+    pub fn cover_metrics(self, views: Option<u64>, danmaku: Option<u64>) -> Option<Div> {
+        if views.is_none() && danmaku.is_none() {
+            return None;
+        }
+        let scale = self.scale;
+        Some(
+            div()
+                .absolute()
+                .bottom(px(6. * scale))
+                .left(px(6. * scale))
+                .flex()
+                .items_center()
+                .gap(px(6. * scale))
+                .px(px(4. * scale))
+                .rounded(px(4.))
+                .text_size(px(11. * scale))
+                .line_height(px(14. * scale))
+                .bg(rgba(ui::theme::COVER_TIME))
+                .text_color(rgb(ui::theme::player::INK))
+                .children(views.map(|count| self.metric(IconName::Eye, count)))
+                .children(danmaku.map(|count| self.metric(IconName::Captions, count))),
+        )
+    }
+
+    fn metric(self, icon: IconName, count: u64) -> Div {
         div()
             .flex()
             .flex_none()

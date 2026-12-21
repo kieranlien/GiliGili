@@ -7,10 +7,9 @@ use app_core::{
     feed::{Card, CardTarget, RankCategory, Source},
     links::{LinkTarget, SpaceLink, VideoId, VideoLink},
 };
-use chrono::{DateTime, Local};
+use chrono::DateTime;
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, Pixels, Window,
-    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         menu::{PopupMenu, PopupMenuItem},
@@ -540,13 +539,7 @@ impl MainView {
             }
             _ => (None, None, None),
         };
-        let date = match feed {
-            Feed::Recommended(Source::Web | Source::Desktop) if width >= 350. * scale => card
-                .published
-                .and_then(|unix| DateTime::from_timestamp(unix, 0))
-                .map(|date| date.with_timezone(&Local).format("%Y-%m-%d").to_string()),
-            _ => None,
-        };
+        let date = card.published.and_then(|unix| DateTime::from_timestamp(unix, 0));
         let creator = match card.owner_id {
             Some(uid) => Button::new("card-creator")
                 .ghost()
@@ -603,6 +596,11 @@ impl MainView {
                 cover,
                 preview.map(IntoElement::into_any_element),
                 card.duration.map(Duration::from_secs),
+            )
+            .children(
+                layout
+                    .cover_metrics(card.views, card.danmaku)
+                    .map(|row| row.opacity(visual.text)),
             )
             .children(cover_badge.map(|label| {
                 div()
@@ -668,9 +666,7 @@ impl MainView {
                     .opacity(visual.text)
                     .child(div().flex_1().min_w_0().truncate().child(creator))
                     .children(card.followed.then(|| ui::badge(palette, "已关注", None, false)))
-                    .children(date.map(|date| div().flex_none().child(date)))
-                    .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
-                    .children(card.danmaku.map(|count| layout.metric(IconName::Captions, count)))
+                    .children(date.map(VideoTile::publication_date))
                     .child(menu.trigger(layout.more_button("feed-card-more"))),
             );
         let element =
